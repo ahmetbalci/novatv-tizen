@@ -43,6 +43,7 @@ import { FavoritesView } from './components/FavoritesView';
 import { SearchView } from './components/SearchView';
 import { AccountsView } from './components/AccountsView';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
+import { clearFailedImageCache } from './components/SmartImage';
 
 const EMPTY_CATALOG: CatalogBundle = {
   liveCategories: [],
@@ -64,6 +65,7 @@ export const App: React.FC = () => {
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   const [playerSettings, setPlayerSettings] = useState<PlayerSettings>(() => loadPlayerSettings());
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(() => loadSubtitleStyle());
@@ -105,6 +107,7 @@ export const App: React.FC = () => {
       .then((bundle) => {
         if (!cancelled) {
           setCatalog(bundle);
+          setLastSyncedAt(Date.now());
         }
       })
       .catch((err) => {
@@ -123,6 +126,23 @@ export const App: React.FC = () => {
       cancelled = true;
     };
   }, [activeAccount, playerSettings.useDevProxy, reloadTick]);
+
+  // Auto-refresh catalog when returning to TV app after >30 min in background
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden && lastSyncedAt && Date.now() - lastSyncedAt > 30 * 60 * 1000) {
+        clearFailedImageCache();
+        setReloadTick((t) => t + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [lastSyncedAt]);
+
+  const handleManualRefresh = useCallback(() => {
+    clearFailedImageCache();
+    setReloadTick((t) => t + 1);
+  }, []);
 
   const handleBack = useCallback(() => {
     if (activePlayerItem) {
@@ -443,12 +463,19 @@ export const App: React.FC = () => {
                     activeAccountId={activeAccountId}
                     authInfo={catalog.authInfo}
                     sourceMode={catalog.sourceMode}
+                    isRefreshing={loadingCatalog}
+                    lastSyncedAt={lastSyncedAt}
+                    catalogCounts={{
+                      live: catalog.liveChannels.length,
+                      movies: catalog.vodMovies.length,
+                      series: catalog.seriesList.length,
+                    }}
                     playerSettings={playerSettings}
                     subtitleStyle={subtitleStyle}
                     onSelectAccount={handleSelectAccount}
                     onAddAccount={handleAddAccount}
                     onDeleteAccount={handleDeleteAccount}
-                    onRefreshCatalog={() => setReloadTick((t) => t + 1)}
+                    onRefreshCatalog={handleManualRefresh}
                     onUpdatePlayerSettings={handleUpdatePlayerSettings}
                     onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
                   />

@@ -70,6 +70,7 @@ async function fetchJson<T>(url: string, useDevProxy: boolean, timeoutMs = 25000
   try {
     const res = await fetch(resolveNetworkUrl(url, useDevProxy), {
       signal: controller.signal,
+      cache: 'no-store',
     });
     if (!res.ok) {
       throw new Error(`Sunucu yanıtı: HTTP ${res.status}`);
@@ -86,6 +87,7 @@ async function fetchText(url: string, useDevProxy: boolean, timeoutMs = 45000): 
   try {
     const res = await fetch(resolveNetworkUrl(url, useDevProxy), {
       signal: controller.signal,
+      cache: 'no-store',
     });
     if (!res.ok) {
       throw new Error(`M3U indirilemedi: HTTP ${res.status}`);

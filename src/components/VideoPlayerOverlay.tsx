@@ -584,9 +584,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               fontWeight: 600,
             }}
           >
-            {playbackState === 'loading'
-              ? 'Yayın başlatılıyor...'
-              : `Tamponlanıyor${bufferPercent > 0 ? ` %${bufferPercent}` : '...'}`}
+            {bufferPercent > 0 && bufferPercent < 100
+              ? `Yükleniyor... %${bufferPercent}`
+              : 'Yükleniyor...'}
           </div>
         </div>
       )}

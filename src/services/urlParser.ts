@@ -43,6 +43,9 @@ export function normalizeImageUrl(
     return '';
   }
 
+  // Unescape JSON-escaped slashes and encode raw spaces in provider filenames
+  trimmed = trimmed.replace(/\\\//g, '/').replace(/ /g, '%20');
+
   // Handle protocol-relative URLs
   if (trimmed.startsWith('//')) {
     trimmed = `https:${trimmed}`;

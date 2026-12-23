@@ -14,6 +14,9 @@ interface AccountsViewProps {
   activeAccountId: string;
   authInfo?: XtreamAuthInfo;
   sourceMode?: 'xtream' | 'm3u' | 'demo';
+  isRefreshing: boolean;
+  lastSyncedAt: number | null;
+  catalogCounts: { live: number; movies: number; series: number };
   playerSettings: PlayerSettings;
   subtitleStyle: SubtitleStyle;
   onSelectAccount: (id: string) => void;
@@ -40,6 +43,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   activeAccountId,
   authInfo,
   sourceMode,
+  isRefreshing,
+  lastSyncedAt,
+  catalogCounts,
   playerSettings,
   subtitleStyle,
   onSelectAccount,
@@ -111,10 +117,51 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         <button
           type="button"
           data-focusable="true"
-          className="btn btn-ghost"
+          className="btn btn-accent"
+          disabled={isRefreshing}
           onClick={onRefreshCatalog}
         >
-          <RefreshCw size={18} /> Listeyi Yenile
+          <RefreshCw size={18} className={isRefreshing ? 'spin-icon' : undefined} />
+          {isRefreshing ? 'Güncelleniyor...' : 'IPTV Listesini Güncelle'}
+        </button>
+      </div>
+
+      {/* Live Sync Status Card */}
+      <div
+        className="card-box"
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          padding: '16px 24px',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>
+            İçerik Senkronizasyonu (Her açılışta IPTV&apos;den otomatik güncel liste çekilir)
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            {isRefreshing
+              ? 'IPTV sunucusundan yeni kanallar, filmler ve diziler çekiliyor...'
+              : lastSyncedAt
+                ? `Son güncelleme: ${new Date(lastSyncedAt).toLocaleTimeString('tr-TR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })} • ${catalogCounts.live} Canlı Kanal • ${catalogCounts.movies} Film • ${catalogCounts.series} Dizi`
+                : 'Henüz senkronize edilmedi'}
+          </div>
+        </div>
+        <button
+          type="button"
+          data-focusable="true"
+          className="btn btn-ghost btn-sm"
+          disabled={isRefreshing}
+          onClick={onRefreshCatalog}
+        >
+          <RefreshCw size={15} className={isRefreshing ? 'spin-icon' : undefined} />
+          Şimdi Güncelle
         </button>
       </div>
 

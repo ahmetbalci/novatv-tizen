@@ -15,12 +15,16 @@ interface SmartImageProps {
   fallback?: React.ReactNode;
 }
 
-// In-memory cache of permanently failed URLs so scrolling/switching categories never stalls again
+// In-memory cache of failed URLs (cleared whenever user refreshes the IPTV catalog)
 const failedUrlCache = new Set<string>();
 
+export function clearFailedImageCache(): void {
+  failedUrlCache.clear();
+}
+
 /**
- * Generates a clean, crisp monogram badge (e.g. "TRT 1", "ATV", "STAR", "BEIN") for Live TV channels
- * whose provider logo URL is empty or dead.
+ * Generates a clean monogram badge (e.g. "TRT 1", "ATV", "STAR", "BEIN") for Live TV channels
+ * whose provider logo URL is empty or unreachable.
  */
 export function ChannelBadgeFallback({
   name,
@@ -42,9 +46,10 @@ export function ChannelBadgeFallback({
   const words = cleaned.split(' ').filter(Boolean);
   let label = 'TV';
   if (words.length >= 2) {
-    label = words[0].length <= 4 && words[1].length <= 3
-      ? `${words[0]} ${words[1]}`
-      : `${words[0].slice(0, 3)}${words[1].slice(0, 2)}`;
+    label =
+      words[0].length <= 4 && words[1].length <= 3
+        ? `${words[0]} ${words[1]}`
+        : `${words[0].slice(0, 3)}${words[1].slice(0, 2)}`;
   } else if (words.length === 1) {
     label = words[0].slice(0, 5);
   }
@@ -83,10 +88,10 @@ export function ChannelBadgeFallback({
 
 /**
  * Resilient TV/Web Poster & Logo loader:
- * 1) Tries direct browser load FIRST (no localhost 6-socket bottleneck!) except for non-443 HTTPS IPTV ports.
- * 2) Automatically retries through local dev proxy (?kind=img) if direct load fails (SSL/CORS/Referer).
- * 3) Detects silent 1x1 transparent placeholder images on load and enforces a 5.5s load watchdog so
- *    dead image hosts NEVER leave blank empty squares.
+ * - On Samsung Tizen TV: loads every provider image directly with zero CORS restrictions.
+ * - On PC dev browser: tries direct load first (no 6-socket localhost bottleneck), and
+ *   automatically retries via local proxy (?kind=img) if SSL/CORS/Referer blocks it.
+ * - No premature off-screen timer so lazy-loaded images further down the list load reliably.
  */
 export const SmartImage: React.FC<SmartImageProps> = ({
   src,
@@ -136,15 +141,6 @@ export const SmartImage: React.FC<SmartImageProps> = ({
     setStep('failed');
   }, [normalized, step]);
 
-  // 5.5s watchdog: if an image neither loads nor errors (blackholed host), move on cleanly!
-  useEffect(() => {
-    if (step === 'failed' || loaded || !normalized) return;
-    const timer = setTimeout(() => {
-      advanceOnError();
-    }, 5500);
-    return () => clearTimeout(timer);
-  }, [step, loaded, normalized, advanceOnError]);
-
   if (!normalized || step === 'failed') {
     if (fallback !== undefined) return <>{fallback}</>;
     return <div className="poster-fallback">{alt}</div>;
@@ -163,7 +159,6 @@ export const SmartImage: React.FC<SmartImageProps> = ({
       referrerPolicy="no-referrer"
       onLoad={(e) => {
         const img = e.currentTarget;
-        // Treat 1x1 / 2x2 transparent tracking pixels as missing logos
         if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
           advanceOnError();
           return;
