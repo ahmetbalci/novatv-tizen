@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Plus, RefreshCw, Server, Settings, Trash2, Tv } from 'lucide-react';
+import { Check, CloudDownload, Plus, RefreshCw, Server, Settings, Trash2, Tv } from 'lucide-react';
 import type {
   IptvAccount,
   PlayerSettings,
@@ -8,6 +8,12 @@ import type {
 } from '../types/iptv';
 import { isPlaceholderAccount } from '../config/accounts.local';
 import { isTizenRuntime, normalizeServerUrl, parseIptvInput } from '../services/urlParser';
+import {
+  applyOtaUpdateNow,
+  checkForOtaUpdate,
+  getActiveOtaState,
+  type OtaCheckResult,
+} from '../services/otaUpdater';
 import { getImageDiagnostics } from './SmartImage';
 
 interface AccountsViewProps {
@@ -66,6 +72,19 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [password, setPassword] = useState('');
   const [formError, setFormError] = useState('');
   const [diagSnapshot, setDiagSnapshot] = useState(() => getImageDiagnostics());
+  const [otaChecking, setOtaChecking] = useState(false);
+  const [otaResult, setOtaResult] = useState<OtaCheckResult | null>(null);
+  const otaState = getActiveOtaState();
+
+  const handleCheckOta = async () => {
+    setOtaChecking(true);
+    try {
+      const res = await checkForOtaUpdate();
+      setOtaResult(res);
+    } finally {
+      setOtaChecking(false);
+    }
+  };
 
   const tizen = isTizenRuntime();
 
@@ -165,6 +184,80 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           <RefreshCw size={15} className={isRefreshing ? 'spin-icon' : undefined} />
           Şimdi Güncelle
         </button>
+      </div>
+
+      {/* GitHub OTA App Version & Auto-Update Card */}
+      <div
+        className="card-box"
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          padding: '16px 24px',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <CloudDownload size={18} color="#ff2a3c" />
+            Uygulama Sürümü & Otomatik Güncelleme (GitHub OTA)
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            Kaynak:{' '}
+            <strong>
+              {otaState.source === 'github-ota'
+                ? 'GitHub OTA (Canlı)'
+                : otaState.source === 'local-bundle'
+                  ? 'TV Yerel Yedek'
+                  : 'PC Tarayıcı'}
+            </strong>{' '}
+            • Sürüm: <strong>v{otaState.version}</strong> ({otaState.commit})
+            {otaState.builtAt
+              ? ` • ${new Date(otaState.builtAt).toLocaleString('tr-TR')}`
+              : ''}
+          </div>
+          {otaResult && (
+            <div
+              style={{
+                fontSize: 13,
+                marginTop: 4,
+                color:
+                  otaResult.status === 'update-available'
+                    ? '#22c55e'
+                    : otaResult.status === 'up-to-date'
+                      ? '#74f0ed'
+                      : '#f5c518',
+              }}
+            >
+              {otaResult.status === 'update-available' && otaResult.remote
+                ? `Yeni sürüm hazır! (${otaResult.remote.commit}) — Yeniden başlatarak hemen geçebilirsin.`
+                : otaResult.status === 'up-to-date' && otaResult.remote
+                  ? `Uygulama en güncel sürümde (${otaResult.remote.commit}).`
+                  : otaResult.error || 'Güncelleme kontrol edilemedi.'}
+            </div>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <button
+            type="button"
+            data-focusable="true"
+            className="btn btn-ghost btn-sm"
+            disabled={otaChecking}
+            onClick={() => void handleCheckOta()}
+          >
+            <CloudDownload size={15} />
+            {otaChecking ? 'Kontrol Ediliyor...' : 'Güncelleme Kontrol Et'}
+          </button>
+          <button
+            type="button"
+            data-focusable="true"
+            className="btn btn-accent btn-sm"
+            onClick={applyOtaUpdateNow}
+          >
+            <RefreshCw size={15} />
+            Uygulamayı Güncelle
+          </button>
+        </div>
       </div>
 
       <div className="settings-grid">

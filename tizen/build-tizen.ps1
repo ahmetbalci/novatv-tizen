@@ -33,7 +33,7 @@ $SdbBin = Resolve-ToolPath -CommandName "sdb" -CandidatePaths @(
   "D:\tizen-studio\tools\sdb.exe"
 )
 
-Write-Host "[1/4] Web/Tizen derlemesi yapiliyor..." -ForegroundColor Cyan
+Write-Host "[1/4] Web/Tizen + OTA manifest derlemesi yapiliyor..." -ForegroundColor Cyan
 Push-Location $ProjectRoot
 npm run build:tizen
 if ($LASTEXITCODE -ne 0) {
@@ -42,13 +42,37 @@ if ($LASTEXITCODE -ne 0) {
 }
 Pop-Location
 
-Write-Host "[2/4] Tizen paket klasoru hazirlaniyor ($TizenOut)..." -ForegroundColor Cyan
+$ManifestPath = Join-Path $DistDir "ota-manifest.json"
+if (-not (Test-Path $ManifestPath)) {
+  throw "dist/ota-manifest.json bulunamadi."
+}
+$LocalManifestJson = (Get-Content -Raw -Encoding UTF8 $ManifestPath).Trim()
+
+# Optional gitignored local M3U URL file (never pushed to Public GitHub, survives all OTA updates!)
+$LocalAccountPath = Join-Path $PSScriptRoot "local-account.txt"
+$LocalM3uRaw = ""
+if (Test-Path $LocalAccountPath) {
+  $LocalM3uRaw = (Get-Content -Raw -Encoding UTF8 $LocalAccountPath).Trim()
+  if ($LocalM3uRaw) {
+    Write-Host "  + Yerel IPTV hesabi tizen/local-account.txt dosyasindan guvenle gomuluyor." -ForegroundColor Green
+  }
+}
+$LocalM3uJson = $LocalM3uRaw | ConvertTo-Json -Compress
+
+Write-Host "[2/4] Tizen OTA paket klasoru hazirlaniyor ($TizenOut)..." -ForegroundColor Cyan
 if (Test-Path $TizenOut) {
   Remove-Item -Recurse -Force $TizenOut
 }
 New-Item -ItemType Directory -Path $TizenOut | Out-Null
 Copy-Item -Recurse -Force "$DistDir\*" $TizenOut
 Copy-Item -Force (Join-Path $PSScriptRoot "config.xml") (Join-Path $TizenOut "config.xml")
+
+# Replace dist-tizen/index.html with the OTA Bootloader (auto-loads latest GitHub Pages build + offline local fallback)
+$LoaderTemplatePath = Join-Path $PSScriptRoot "ota-loader.html"
+$LoaderHtml = Get-Content -Raw -Encoding UTF8 $LoaderTemplatePath
+$LoaderHtml = $LoaderHtml.Replace("__LOCAL_MANIFEST_JSON__", $LocalManifestJson)
+$LoaderHtml = $LoaderHtml.Replace("__LOCAL_M3U_JSON__", $LocalM3uJson)
+[System.IO.File]::WriteAllText((Join-Path $TizenOut "index.html"), $LoaderHtml, (New-Object System.Text.UTF8Encoding($false)))
 
 # Generate a clean 512x512 PNG icon using .NET System.Drawing
 $IconPng = Join-Path $TizenOut "icon.png"
@@ -71,7 +95,7 @@ if (-not (Test-Path $IconPng)) {
 
 if (-not $TizenBin) {
   Write-Host "`n[BILGI] Tizen Studio bulunamadi (C:\tizen-studio kontrol edildi)." -ForegroundColor Yellow
-  Write-Host "Hazir paket klasoru olusturuldu: $TizenOut" -ForegroundColor Green
+  Write-Host "Hazir OTA destekli paket klasoru olusturuldu: $TizenOut" -ForegroundColor Green
   Write-Host "Tizen Studio'yu kurup SamsungTV sertifikasini olusturduktan sonra bu betigi tekrar calistir." -ForegroundColor Gray
   exit 0
 }
@@ -118,7 +142,7 @@ if ($TvIp -ne "") {
   if ($LASTEXITCODE -ne 0) {
     throw "TV'ye yukleme basarisiz oldu. TV'de Developer Mode Host PC IP ayarini ve yeniden baslatmayi kontrol et."
   }
-  Write-Host "`nKURULUM TAMAMLANDI! TV'de Apps > Ayarlar veya en sonda NovaTV uygulamasini gorebilirsin." -ForegroundColor Green
+  Write-Host "`nKURULUM TAMAMLANDI! Artik GitHub'a her push yapildiginda TV otomatik guncellenecek." -ForegroundColor Green
 } else {
   Write-Host "`n[4/4] Paket hazir! TV'ye direkt yuklemek icin IP adresini ekleyerek calistir:" -ForegroundColor Yellow
   Write-Host "  .\tizen\build-tizen.ps1 -CertificateProfile `"$CertificateProfile`" -TvIp `"192.168.1.XXX`"" -ForegroundColor White

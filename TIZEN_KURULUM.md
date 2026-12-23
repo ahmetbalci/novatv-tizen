@@ -1,64 +1,44 @@
-# NovaTV — Samsung QE55S90DAEXTK (Tizen 8.0) Kurulum Rehberi
+# NovaTV — Samsung QE55S90DAEXTK (Tizen 8.0) Kurulum ve Otomatik OTA Rehberi
 
-Bu proje iki modda çalışacak şekilde tasarlanmıştır:
-1. **PC Tarayıcı Test Modu:** `hls.js` + `mpegts.js` + yerel CORS proxy ile Windows bilgisayarında anında arayüz, kanal, film, dizi ve altyazı testi.
-2. **Samsung Tizen TV Modu (QE55S90DAEXTK):** Doğrudan Samsung donanım hızlandırmalı **AVPlay (`webapis.avplay`)** motoru — 4K HDR10+, `.ts` (düşük gecikme), MKV/AC3, çoklu ses (dublaj) ve gelişmiş OLED altyazı desteği.
+NovaTV artık **GitHub OTA (Over-The-Air) Otomatik Güncelleme** destekler:
+- Televizyona `.wgt` paketini **sadece 1 kez** kurarsın.
+- Ondan sonra GitHub `main` dalına her push yapıldığında **GitHub Actions** 30 saniyede otomatik yayınlar (`https://ahmetbalci.github.io/novatv-tizen/`).
+- TV'deki NovaTV her açılışta (veya **Hesaplar & Ayarlar → Uygulamayı Güncelle** butonuna basınca) en güncel sürümü otomatik yükler; internet/GitHub erişilemezse içindeki yerel yedekle açılır.
 
 ---
 
-## 1. Bilgisayarda Test Etme (Şimdi)
+## 1. GitHub Pages'i Aç (Tek Seferlik — 10 Saniye)
+1. https://github.com/ahmetbalci/novatv-tizen/settings/pages adresini aç.
+2. **Build and deployment → Source** seçeneğini **GitHub Actions** yap.
+3. Bundan sonra her push'ta `https://ahmetbalci.github.io/novatv-tizen/ota-manifest.json` otomatik güncellenir.
 
-1. Kendi IPTV bilgilerini kalıcı eklemek istersen `src/config/accounts.local.ts` dosyasındaki `DEFAULT_M3U_URL` satırına gerçek `username` ve `password` değerlerini yaz (veya uygulama içindeki **Hesaplar & Ayarlar** menüsünden M3U linkini doğrudan yapıştır).
-2. Projeyi başlat:
+---
+
+## 2. Şifreni GitHub'a Sızdırmadan TV'ye Gömme (İsteğe Bağlı)
+- Proje içinde `tizen/local-account.txt` adında bir dosya oluştur ve içine sadece gerçek M3U linkini yaz:
+  ```text
+  https://vip.realxiptv.xyz:8080/get.php?username=KULLANICI&password=SIFRE&type=m3u_plus&output=ts
+  ```
+- Bu dosya `.gitignore` içindedir, GitHub'a **asla gönderilmez** ve gelecekteki tüm OTA güncellemelerinde TV'de korunur.
+
+---
+
+## 3. Samsung QE55S90DAEXTK Televizyonuna Tek Seferlik Kurulum
+
+1. **Tizen Studio** (Windows 64-bit) kur: https://developer.tizen.org/development/tizen-studio/download
+2. **Package Manager** içinde kur:
+   - **Main SDK** → `TV Extensions-8.0` (veya en güncel TV Extensions)
+   - **Extension SDK** → `Samsung Certificate Extension`
+3. **TV & PC Eşleştirme:**
+   - PC'de `ipconfig` → IPv4 adresini al (ör. `192.168.1.35`).
+   - TV'de **Apps** → `12345` → **Developer Mode: ON**, **Host PC IP** = PC IP → TV'yi güç tuşuna **5 saniye basılı tutarak** yeniden başlat.
+   - TV'nin IP adresini not al (**Ayarlar → Bağlantı → Ağ → Ağ Durumu → IP Ayarları**, ör. `192.168.1.85`).
+4. **Samsung Sertifikası (Tek Seferlik):**
+   - Tizen Studio → **Tools → Device Manager → Remote Device Manager (`+`)** → TV IP (`192.168.1.85`, port `26101`) ekle → **Connection: ON**.
+   - **Tools → Certificate Manager → `+` → Samsung → TV** → Profil adı: **`SamsungTV`** → Samsung hesabınla giriş yap → Author + Distributor (**Public**, DUID otomatik gelir) oluştur.
+5. **TV'ye Yükle (Son Kez!):**
    ```powershell
-   npm run dev
+   .\tizen\build-tizen.ps1 -CertificateProfile "SamsungTV" -TvIp "192.168.1.85"
    ```
-3. Tarayıcıdan `http://localhost:5173` adresini aç.
 
-### PC Klavye / TV Kumanda Kısayolları
-| Tuş (PC) | Samsung TV Kumandası | İşlev |
-|---|---|---|
-| Ok Tuşları | Yön Tuşları (D-Pad) | Netflix tarzı gezinme / Videoda ±15sn sarma |
-| `Enter` | `OK` | Seç / Oynat / OSD Göster |
-| `ESC` / `Backspace` | `Geri (Return)` | Çekmeceyi kapat / Geri dön |
-| `Space` | `Play / Pause` | Duraklat / Devam Et |
-| `A` | **Kırmızı Tuş** | **Ses / Dublaj** menüsü |
-| `S` | **Yeşil Tuş** | **Altyazı & Görünüm** menüsü |
-| `R` | **Mavi Tuş** | Görüntü oranı (Orijinal / Kırp / Tam Ekran) |
-| `PageUp` / `PageDown` | `CH +` / `CH -` | Canlı TV hızlı kanal değiştirme |
-| `I` | `Info` | Çözünürlük, bitrate ve motor bilgisi |
-
----
-
-## 2. Samsung QE55S90DAEXTK Televizyonuna Yükleme (Sideload)
-
-TV'nde **Developer Mode** zaten açık olduğu için kurulum çok hızlı olacak:
-
-### Adım A — Tizen Studio ve TV Uzantılarını Kur (Tek Seferlik)
-1. [Samsung Tizen Studio (with CLI)](https://developer.tizen.org/development/tizen-studio/download) indirip kur.
-2. **Package Manager** uygulamasını aç:
-   - **Main SDK** sekmesinden `TV Extensions-8.0` (veya en güncel `TV Extensions`) paketini kur.
-   - **Extension SDK** sekmesinden `Samsung Certificate Extension` paketini kur.
-
-### Adım B — TV'deki Host PC IP Ayarını Kontrol Et
-1. Windows bilgisayarının yerel IP adresini öğren (`ipconfig` -> IPv4 Adresi, örn: `192.168.1.42`).
-2. TV'de **Apps** ekranına girip kumandadan `12345` tuşla -> **Developer Mode: ON** ve **Host PC IP** kısmına bilgisayarının IP'sini yaz -> TV'yi kumandanın güç tuşuna uzun basarak yeniden başlat.
-3. TV'nin kendi IP adresini öğren (**Ayarlar > Bağlantı > Ağ > Ağ Durumu > IP Ayarları**, örn: `192.168.1.85`).
-
-### Adım C — Samsung Developer Sertifikası Oluştur (Tek Seferlik)
-1. Tizen Studio içindeki **Device Manager**'ı aç -> **Remote Device Manager** (`+`) ile TV'nin IP adresini (`192.168.1.85`) bağla. (Bağlandığında TV'nin **DUID** kodu otomatik okunur.)
-2. **Certificate Manager**'ı aç -> `+` ile yeni profil oluştur:
-   - Tür: **Samsung**
-   - Cihaz: **TV**
-   - Profil adı: `SamsungTV`
-   - Samsung hesabınla giriş yap (Author Certificate)
-   - Distributor Certificate oluştururken bağlı olan QE55S90D TV'nin DUID'si otomatik eklenir (Privilege Level: **Public**).
-
-### Adım D — Tek Komutla Paketle ve TV'ye Yükle
-PowerShell'de proje klasöründen şu komutu çalıştır:
-
-```powershell
-.\tizen\build-tizen.ps1 -CertificateProfile "SamsungTV" -TvIp "192.168.1.85"
-```
-
-İşlem bitince TV'nde **Apps** bölümünde **NovaTV** ikonu görünecek! İstediğin zaman Ana Ekrana sabitleyebilirsin.
+Kurulum tamam! Bir daha TV'ye `.wgt` yüklemene gerek kalmayacak — GitHub'a attığımız her yenilik televizyonuna otomatik gelecek.

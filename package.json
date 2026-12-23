@@ -7,8 +7,9 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc && vite build",
+    "build:ota": "tsc && vite build && node scripts/write-ota-manifest.mjs",
     "preview": "vite preview --host",
-    "build:tizen": "tsc && vite build --mode tizen"
+    "build:tizen": "tsc && vite build --mode tizen && node scripts/write-ota-manifest.mjs"
   },
   "dependencies": {
     "hls.js": "^1.5.18",

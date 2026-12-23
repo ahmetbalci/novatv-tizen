@@ -3,17 +3,14 @@ import { parseIptvInput } from '../services/urlParser';
 
 /**
  * ============================================================================
- * YEREL IPTV HESAP YAPILANDIRMASI (TV'ye derlemeden önce bilgilerini buraya gir)
+ * YEREL IPTV HESAP YAPILANDIRMASI
  * ============================================================================
- * Aşağıdaki M3U_URL satırındaki `username` ve `password` kısımlarını kendi
- * gerçek bilgilerinle değiştirmen yeterli!
- *
- * Uygulama bu linkten sunucu adresini, kullanıcı adını ve şifreni otomatik
- * ayrıştırır; önce hızlı Xtream Codes API (player_api.php) ile bağlanır,
- * gerekirse otomatik M3U Plus moduna geçer.
- *
- * İstersen buraya hiç dokunmadan uygulama içindeki "Hesaplar" menüsünden de
- * linkini yapıştırıp kaydedebilirsin.
+ * - Public GitHub reposuna şifre göndermeden TV'ye gömmek için proje içinde
+ *   `tizen/local-account.txt` dosyası oluşturup içine M3U linkini yazabilirsin
+ *   (bu dosya .gitignore içindedir, GitHub'a ASLA gitmez ve tüm OTA
+ *   güncellemelerinde korunur!).
+ * - Alternatif olarak uygulama içindeki "Hesaplar & Ayarlar" menüsünden
+ *   M3U linkini bir kez yapıştırıp kaydedebilirsin (localStorage'da kalıcıdır).
  */
 const DEFAULT_M3U_URL =
   'https://vip.realxiptv.xyz:8080/get.php?username=username&password=password&type=m3u_plus&output=ts';
@@ -28,7 +25,13 @@ export function isPlaceholderAccount(acc: IptvAccount): boolean {
 }
 
 export function getLocalDefaultAccounts(): IptvAccount[] {
-  const parsed = parseIptvInput(DEFAULT_M3U_URL, 'RealX IPTV (Ana Hesap)');
+  const injectedUrl =
+    typeof window !== 'undefined' && typeof window.__NOVATV_LOCAL_M3U__ === 'string'
+      ? window.__NOVATV_LOCAL_M3U__.trim()
+      : '';
+  const effectiveUrl = injectedUrl || DEFAULT_M3U_URL;
+
+  const parsed = parseIptvInput(effectiveUrl, 'RealX IPTV (Ana Hesap)');
   const primaryAccount: IptvAccount = {
     ...parsed,
     id: 'local-realx-default',
