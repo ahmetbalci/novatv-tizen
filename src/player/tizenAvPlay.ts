@@ -70,6 +70,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
   private subtitleClearTimer: ReturnType<typeof setTimeout> | null = null;
   private triedFallback = false;
   private destroyed = false;
+  private syncOffsetMs = 0;
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
@@ -216,6 +217,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
           this.callbacks.onStateChange('playing');
           // Track selection is only reliable once AVPlay is in the PLAYING state
           this.discoverTracks(options);
+          if (this.syncOffsetMs) this.applySubtitleSyncOffset();
         },
         (err) => {
           if (this.destroyed) return;
@@ -415,10 +417,15 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   setSubtitleSyncOffset(offsetMs: number): void {
+    this.syncOffsetMs = offsetMs;
+    this.applySubtitleSyncOffset();
+  }
+
+  private applySubtitleSyncOffset(): void {
     const avplay = getAvPlay();
     if (!avplay?.setSubtitlePosition) return;
     try {
-      avplay.setSubtitlePosition(offsetMs);
+      avplay.setSubtitlePosition(this.syncOffsetMs);
     } catch {
       // Optional on some firmware
     }

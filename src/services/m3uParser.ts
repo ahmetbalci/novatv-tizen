@@ -51,6 +51,20 @@ function detectKind(url: string, group: string, title: string): 'live' | 'movie'
   return 'live';
 }
 
+/** 53-bit string hash (cyrb53) */
+function hashText(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
 function extractExtension(url: string): string {
   const clean = url.split('?')[0];
   const ext = clean.split('.').pop()?.toLowerCase() || '';
@@ -77,7 +91,17 @@ export function parseM3uPlaylist(content: string): ParsedM3uCatalog {
   } | null = null;
 
   let liveCounter = 1;
-  let vodCounter = 1;
+
+  // Favorites and progress are stored by id, so ids must survive changes in the playlist order.
+  // Only the file name of the URL is used: the rest contains the password, which may change.
+  const usedIds = new Map<string, number>();
+  const stableId = (prefix: string, name: string, url: string): string => {
+    const fileName = url.split('?')[0].split('/').pop() || '';
+    const id = `${prefix}-${hashText(`${name}|${fileName}`)}`;
+    const count = (usedIds.get(id) || 0) + 1;
+    usedIds.set(id, count);
+    return count === 1 ? id : `${id}-${count}`;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -108,7 +132,7 @@ export function parseM3uPlaylist(content: string): ParsedM3uCatalog {
         liveCatMap.set(catId, { id: catId, name: group });
       }
       liveChannels.push({
-        id: `m3u-live-${liveCounter}`,
+        id: stableId('m3u-live', name, url),
         num: liveCounter,
         name,
         streamIcon: logo,
@@ -124,7 +148,7 @@ export function parseM3uPlaylist(content: string): ParsedM3uCatalog {
       }
       const yearMatch = name.match(/\((19\d\d|20\d\d)\)/);
       vodMovies.push({
-        id: `m3u-vod-${vodCounter}`,
+        id: stableId('m3u-vod', name, url),
         name,
         streamIcon: logo,
         categoryId: catId,
@@ -133,7 +157,6 @@ export function parseM3uPlaylist(content: string): ParsedM3uCatalog {
         year: yearMatch ? yearMatch[1] : undefined,
         streamUrl: url,
       });
-      vodCounter++;
     } else {
       if (!seriesCatMap.has(catId)) {
         seriesCatMap.set(catId, { id: catId, name: group });
@@ -145,7 +168,7 @@ export function parseM3uPlaylist(content: string): ParsedM3uCatalog {
       let series = seriesMap.get(key);
       if (!series) {
         series = {
-          id: `m3u-ser-${seriesMap.size + 1}`,
+          id: `m3u-ser-${hashText(key)}`,
           name: baseTitle,
           cover: logo,
           categoryId: catId,

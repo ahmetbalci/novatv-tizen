@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Clapperboard, Film, Search, Tv } from 'lucide-react';
 import type { CatalogBundle, LiveChannel, SeriesItem, VodMovie } from '../types/iptv';
+import { foldText, nameMatches } from '../services/search';
 
 interface SearchViewProps {
   catalog: CatalogBundle;
@@ -18,12 +19,12 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [query, setQuery] = useState('');
 
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = foldText(query.trim());
     if (q.length < 2) return { live: [], movies: [], series: [] };
     return {
-      live: catalog.liveChannels.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 18),
-      movies: catalog.vodMovies.filter((m) => m.name.toLowerCase().includes(q)).slice(0, 24),
-      series: catalog.seriesList.filter((s) => s.name.toLowerCase().includes(q)).slice(0, 24),
+      live: catalog.liveChannels.filter((c) => nameMatches(c, q)).slice(0, 18),
+      movies: catalog.vodMovies.filter((m) => nameMatches(m, q)).slice(0, 24),
+      series: catalog.seriesList.filter((s) => nameMatches(s, q)).slice(0, 24),
     };
   }, [catalog, query]);
 

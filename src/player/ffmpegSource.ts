@@ -26,11 +26,14 @@ interface Cue {
 
 type SessionEvent = { type: 'start'; seconds: number } | ({ type: 'cue'; track: number } & Cue);
 
+// Lets the dev server close this tab's previous stream before it opens the next one
+const CLIENT_ID = Math.random().toString(36).slice(2);
+
 /** Lists the tracks inside a movie file. Returns null when FFmpeg is unavailable or cannot read it. */
 export async function probeMedia(url: string): Promise<MediaProbe | null> {
   if (!import.meta.env.DEV || isTizenRuntime() || !/^https?:/i.test(url)) return null;
   try {
-    const res = await fetch(`/__iptv_probe?url=${encodeURIComponent(url)}`);
+    const res = await fetch(`/__iptv_probe?client=${CLIENT_ID}&url=${encodeURIComponent(url)}`);
     if (!res.ok) return null;
     const probe = (await res.json()) as MediaProbe;
     return probe.video ? probe : null;
@@ -77,6 +80,7 @@ export class FfmpegSession {
     const sid = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const params = new URLSearchParams({
       sid,
+      client: CLIENT_ID,
       url,
       start: String(options.start),
       codec: probe.video!.codec,

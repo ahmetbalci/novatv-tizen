@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clapperboard, Film } from 'lucide-react';
 import type { Category, SeriesItem, VodMovie } from '../types/iptv';
+import { foldText, nameMatches } from '../services/search';
 
 interface MediaGridViewProps {
   mode: 'movies' | 'series';
@@ -37,20 +38,20 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
 
   const filteredMovies = useMemo(() => {
     if (mode !== 'movies') return [];
-    const q = query.trim().toLowerCase();
+    const q = foldText(query.trim());
     return movies.filter((m) => {
       if (selectedCat !== 'ALL' && m.categoryId !== selectedCat) return false;
-      if (q && !m.name.toLowerCase().includes(q)) return false;
+      if (q && !nameMatches(m, q)) return false;
       return true;
     });
   }, [mode, movies, selectedCat, query]);
 
   const filteredSeries = useMemo(() => {
     if (mode !== 'series') return [];
-    const q = query.trim().toLowerCase();
+    const q = foldText(query.trim());
     return series.filter((s) => {
       if (selectedCat !== 'ALL' && s.categoryId !== selectedCat) return false;
-      if (q && !s.name.toLowerCase().includes(q)) return false;
+      if (q && !nameMatches(s, q)) return false;
       return true;
     });
   }, [mode, series, selectedCat, query]);

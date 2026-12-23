@@ -30,6 +30,7 @@ interface Session {
   events: string[];
   client?: ServerResponse;
   process?: ChildProcess;
+  owner?: string;
 }
 
 const toolPaths = new Map<string, string>();
@@ -117,10 +118,10 @@ export function ffmpegMediaPlugin(): Plugin {
         session.client?.write(line);
       };
 
-      const inputUrl = (target: string) => {
+      const inputUrl = (target: string, params: URLSearchParams) => {
         const address = server.httpServer?.address();
         const port = address && typeof address === 'object' ? address.port : 5173;
-        return `http://localhost:${port}/__iptv_proxy?url=${encodeURIComponent(target)}`;
+        return `http://localhost:${port}/__iptv_proxy?client=${encodeURIComponent(params.get('client') || '')}&url=${encodeURIComponent(target)}`;
       };
       const childEnv = { ...process.env, no_proxy: 'localhost', NO_PROXY: 'localhost' };
 
@@ -159,7 +160,7 @@ export function ffmpegMediaPlugin(): Plugin {
         }
         const child = spawn(
           ffprobe,
-          ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', inputUrl(target)],
+          ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', inputUrl(target, params)],
           { windowsHide: true, env: childEnv, stdio: ['ignore', 'pipe', 'ignore'] }
         );
         const timer = setTimeout(() => child.kill(), 30000);
@@ -231,7 +232,10 @@ export function ffmpegMediaPlugin(): Plugin {
           return;
         }
         const session = getSession(params.get('sid') || '');
-        session.process?.kill();
+        session.owner = params.get('client') || '';
+        for (const other of sessions.values()) {
+          if (other.owner === session.owner) other.process?.kill();
+        }
         session.events = [];
 
         const start = Math.max(0, Number(params.get('start')) || 0);
@@ -239,7 +243,7 @@ export function ffmpegMediaPlugin(): Plugin {
         const subtitles = (params.get('subs') || '').split(',').filter((s) => /^\d+$/.test(s));
         const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-copyts'];
         if (start > 0) args.push('-noaccurate_seek', '-ss', String(start));
-        args.push('-i', inputUrl(target), '-map', '0:V:0');
+        args.push('-i', inputUrl(target, params), '-map', '0:V:0');
         if (audio && /^\d+$/.test(audio)) args.push('-map', `0:${audio}`);
         if (params.get('transcode') === '1') {
           args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p');

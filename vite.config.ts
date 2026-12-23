@@ -16,9 +16,13 @@ function iptvDevProxyPlugin(): Plugin {
   return {
     name: 'iptv-dev-proxy',
     configureServer(server) {
+      // Open FFmpeg connection per browser tab; many IPTV accounts allow only one at a time
+      const activeByClient = new Map<string, http.ClientRequest>();
+
       server.middlewares.use('/__iptv_proxy', (req, res) => {
         const parsed = new URL(req.url || '/', 'http://localhost');
         const targetRaw = parsed.searchParams.get('url');
+        const clientId = parsed.searchParams.get('client') || '';
 
         if (!targetRaw) {
           res.statusCode = 400;
@@ -26,7 +30,8 @@ function iptvDevProxyPlugin(): Plugin {
           return;
         }
 
-        const proxyRequest = (targetUrlStr: string, redirectsLeft: number) => {
+        const proxyRequest = (targetUrlStr: string, redirectsLeft: number, retriesLeft: number) => {
+          if (res.destroyed) return;
           let targetUrl: URL;
           try {
             targetUrl = new URL(targetUrlStr);
@@ -52,7 +57,7 @@ function iptvDevProxyPlugin(): Plugin {
             headers.Range = String(req.headers.range);
           }
 
-          const upstream = client.request(
+          const upstream: http.ClientRequest = client.request(
             targetUrl,
             {
               method: req.method || 'GET',
@@ -68,7 +73,14 @@ function iptvDevProxyPlugin(): Plugin {
               ) {
                 const nextUrl = new URL(upRes.headers.location, targetUrl).toString();
                 upRes.resume();
-                proxyRequest(nextUrl, redirectsLeft - 1);
+                proxyRequest(nextUrl, redirectsLeft - 1, retriesLeft);
+                return;
+              }
+
+              // The provider may need a moment to notice that the previous connection is gone
+              if (clientId && retriesLeft > 0 && [401, 403, 429, 458, 503, 509].includes(status)) {
+                upRes.resume();
+                setTimeout(() => proxyRequest(targetRaw, 5, retriesLeft - 1), 600);
                 return;
               }
 
@@ -144,10 +156,22 @@ function iptvDevProxyPlugin(): Plugin {
             }
           });
 
+          if (clientId) {
+            activeByClient.set(clientId, upstream);
+            upstream.on('close', () => {
+              if (activeByClient.get(clientId) === upstream) activeByClient.delete(clientId);
+            });
+          }
           upstream.end();
         };
 
-        proxyRequest(targetRaw, 5);
+        const previous = clientId ? activeByClient.get(clientId) : undefined;
+        if (previous && !previous.closed) {
+          previous.once('close', () => proxyRequest(targetRaw, 5, 4));
+          previous.destroy();
+        } else {
+          proxyRequest(targetRaw, 5, 4);
+        }
       });
     },
   };
@@ -186,5 +210,7 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: 5173,
     strictPort: true,
+    // Building the TV package would otherwise crash a running dev server on Windows (EBUSY)
+    watch: { ignored: ['**/dist-tizen/**'] },
   },
 }));

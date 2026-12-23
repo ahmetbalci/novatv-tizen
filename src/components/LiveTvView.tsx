@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Heart, Play, Radio, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
+import { foldText, nameMatches } from '../services/search';
 import { fetchShortEpg } from '../services/xtreamApi';
 
 interface LiveTvViewProps {
@@ -32,14 +33,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [epgLoading, setEpgLoading] = useState(false);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = foldText(query.trim());
     return channels.filter((ch) => {
       if (selectedCat === 'FAV') {
         if (!favoriteKeys.has(`live:${ch.id}`)) return false;
       } else if (selectedCat !== 'ALL' && ch.categoryId !== selectedCat) {
         return false;
       }
-      if (q && !ch.name.toLowerCase().includes(q)) return false;
+      if (q && !nameMatches(ch, q)) return false;
       return true;
     });
   }, [channels, selectedCat, query, favoriteKeys]);

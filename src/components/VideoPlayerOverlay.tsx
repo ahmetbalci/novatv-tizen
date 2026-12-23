@@ -66,6 +66,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 }) => {
   const useAvPlay = isTizenRuntime() && Boolean(window.webapis?.avplay);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // Can arrive after playback has started, so player callbacks must read the latest value
+  const nextEpisodeRef = useRef(item.nextEpisode);
+  nextEpisodeRef.current = item.nextEpisode;
   const engineRef = useRef<PlayerEngine | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedSecRef = useRef<number>(0);
@@ -141,7 +144,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         }
 
         // Show Next Episode prompt near end of episode
-        if (item.nextEpisode && dur > 60 && dur - cur <= 25) {
+        if (nextEpisodeRef.current && dur > 60 && dur - cur <= 25) {
           setShowNextBanner(true);
         }
       },
@@ -156,13 +159,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         if (item.kind !== 'live' && durationRef.current > 0) {
           onProgressSave(item, durationRef.current, durationRef.current);
         }
-        if (item.nextEpisode) {
+        if (nextEpisodeRef.current) {
           setShowNextBanner(true);
         }
       },
     });
 
     engineRef.current = engine;
+    engine.setSubtitleSyncOffset(subtitleStyle.syncOffsetMs);
 
     void engine.load({
       url: item.url,

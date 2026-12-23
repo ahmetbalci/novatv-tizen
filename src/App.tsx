@@ -31,7 +31,8 @@ import {
   saveWatchProgress,
   toggleFavorite,
 } from './services/storage';
-import { buildLiveStreamUrls, loadCatalogForAccount } from './services/xtreamApi';
+import { buildLiveStreamUrls, fetchSeriesDetail, loadCatalogForAccount } from './services/xtreamApi';
+import { buildEpisodePlayable, episodeKey } from './services/episodes';
 import { isTizenRuntime } from './services/urlParser';
 import { useGlobalSpatialNavigation } from './hooks/useRemoteControl';
 import { Sidebar } from './components/Sidebar';
@@ -180,6 +181,35 @@ export const App: React.FC = () => {
       }
     },
     [activeAccount]
+  );
+
+  // Saved entries do not contain the next episode: start right away and look it up meanwhile
+  const playSaved = useCallback(
+    (item: PlayableItem) => {
+      startPlaying(item);
+      if (!activeAccount || item.kind !== 'series' || !item.seriesId) return;
+      const series = catalog.seriesList.find((s) => s.id === item.seriesId) || {
+        id: item.seriesId,
+        name: item.title,
+        cover: item.poster || '',
+        categoryId: '',
+      };
+      fetchSeriesDetail(activeAccount, series, playerSettings.useDevProxy)
+        .then((detail) => {
+          const episode = detail.seasons
+            .flatMap((season) => detail.episodes[season] || [])
+            .find((ep) => episodeKey(detail.info.id, ep) === item.key);
+          if (!episode) return;
+          const { nextEpisode } = buildEpisodePlayable(activeAccount, detail, episode, progressMap);
+          setActivePlayerItem((current) =>
+            current?.key === item.key ? { ...current, nextEpisode } : current
+          );
+        })
+        .catch(() => {
+          // Playback works without the next-episode card
+        });
+    },
+    [activeAccount, catalog.seriesList, playerSettings.useDevProxy, progressMap, startPlaying]
   );
 
   const handlePlayLive = useCallback(
@@ -397,7 +427,7 @@ export const App: React.FC = () => {
                   continueWatching={continueWatching}
                   watchHistory={watchHistory}
                   favorites={favorites}
-                  onPlayItem={startPlaying}
+                  onPlayItem={playSaved}
                   onPlayLive={(ch) => handlePlayLive(ch)}
                   onOpenMovie={setDetailMovie}
                   onOpenSeries={openSeries}
@@ -451,7 +481,7 @@ export const App: React.FC = () => {
                   continueWatching={continueWatching}
                   favorites={favorites}
                   watchHistory={watchHistory}
-                  onPlayItem={startPlaying}
+                  onPlayItem={playSaved}
                   onPlayLive={(ch) => handlePlayLive(ch)}
                   onOpenMovie={setDetailMovie}
                   onOpenSeries={openSeries}

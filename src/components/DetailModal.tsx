@@ -10,11 +10,11 @@ import type {
   WatchProgress,
 } from '../types/iptv';
 import {
-  buildSeriesEpisodeStreamUrl,
   buildVodStreamUrl,
   fetchSeriesDetail,
   fetchVodDetail,
 } from '../services/xtreamApi';
+import { buildEpisodePlayable, episodeKey } from '../services/episodes';
 
 interface DetailModalProps {
   account: IptvAccount;
@@ -105,39 +105,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const movieKey = movieInfo ? `movie:${movieInfo.id}` : '';
   const movieProgress = movieKey ? progressMap[movieKey] : undefined;
 
-  const toEpisodePlayable = (ep: SeriesEpisode, nextEpisode?: PlayableItem): PlayableItem => {
-    const serInfo = seriesDetail?.info || series!;
-    const key = `series:${serInfo.id}:s${ep.seasonNum}e${ep.episodeNum}`;
-    const prog = progressMap[key];
-    return {
-      key,
-      id: ep.id,
-      kind: 'series',
-      title: serInfo.name,
-      subtitle: `S${ep.seasonNum} B${ep.episodeNum} • ${ep.title}`,
-      poster: serInfo.cover,
-      backdrop: ep.cover || serInfo.backdrop,
-      url: buildSeriesEpisodeStreamUrl(account, ep),
-      seriesId: serInfo.id,
-      seasonNum: ep.seasonNum,
-      episodeNum: ep.episodeNum,
-      resumePosition: prog && !prog.completed ? prog.position : 0,
-      duration: ep.durationSecs,
-      nextEpisode,
-    };
-  };
-
-  // Links every following episode, continuing into later seasons, so the next-episode card keeps appearing
-  const buildEpisodePlayable = (ep: SeriesEpisode): PlayableItem => {
-    const allEpisodes = (seriesDetail?.seasons || []).flatMap(
-      (season) => seriesDetail?.episodes[season] || []
-    );
-    const following = allEpisodes.slice(allEpisodes.indexOf(ep) + 1);
-    const next = following.reduceRight<PlayableItem | undefined>(
-      (after, episode) => toEpisodePlayable(episode, after),
-      undefined
-    );
-    return toEpisodePlayable(ep, next);
+  const playEpisode = (ep: SeriesEpisode) => {
+    if (seriesDetail) onPlay(buildEpisodePlayable(account, seriesDetail, ep, progressMap));
   };
 
   const handlePlayMovie = (fromStart: boolean) => {
@@ -266,7 +235,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   data-focusable="true"
                   className="btn btn-primary"
                   autoFocus
-                  onClick={() => onPlay(buildEpisodePlayable(seasonEpisodes[0]))}
+                  onClick={() => playEpisode(seasonEpisodes[0])}
                 >
                   <Play size={18} fill="currentColor" />
                   {selectedSeason}. Sezon 1. Bölümü Oynat
@@ -345,7 +314,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
               <div className="episode-grid">
                 {seasonEpisodes.map((ep) => {
-                  const epKey = `series:${seriesDetail.info.id}:s${ep.seasonNum}e${ep.episodeNum}`;
+                  const epKey = episodeKey(seriesDetail.info.id, ep);
                   const prog = progressMap[epKey];
                   const pct =
                     prog && prog.duration > 0
@@ -358,7 +327,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       type="button"
                       data-focusable="true"
                       className="episode-card"
-                      onClick={() => onPlay(buildEpisodePlayable(ep))}
+                      onClick={() => playEpisode(ep)}
                     >
                       <div style={{ position: 'relative' }}>
                         {ep.cover ? (
