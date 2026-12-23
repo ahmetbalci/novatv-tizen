@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, CloudDownload, Plus, RefreshCw, Server, Settings, Trash2, Tv } from 'lucide-react';
+import { Check, CloudDownload, Keyboard, Plus, RefreshCw, Server, Settings, Trash2, Tv } from 'lucide-react';
 import type {
   IptvAccount,
   PlayerSettings,
@@ -15,6 +15,8 @@ import {
   type OtaCheckResult,
 } from '../services/otaUpdater';
 import { getImageDiagnostics } from './SmartImage';
+import { RemotePanel } from './RemotePanel';
+import { TvKeyboardModal } from './TvKeyboard';
 
 interface AccountsViewProps {
   accounts: IptvAccount[];
@@ -71,6 +73,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [formError, setFormError] = useState('');
+  const [m3uKbOpen, setM3uKbOpen] = useState(false);
   const [diagSnapshot, setDiagSnapshot] = useState(() => getImageDiagnostics());
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaResult, setOtaResult] = useState<OtaCheckResult | null>(null);
@@ -432,14 +435,26 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           {inputMode === 'url' ? (
             <div className="field-group">
               <label className="field-label">M3U Plus URL (get.php veya .m3u)</label>
-              <input
-                type="text"
-                data-focusable="true"
-                className="text-input"
-                value={m3uUrl}
-                onChange={(e) => setM3uUrl(e.target.value)}
-                placeholder="https://vip.realxiptv.xyz:8080/get.php?username=...&password=...&type=m3u_plus&output=ts"
-              />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="text"
+                  data-focusable="true"
+                  className="text-input"
+                  value={m3uUrl}
+                  onChange={(e) => setM3uUrl(e.target.value)}
+                  placeholder="https://vip.realxiptv.xyz:8080/get.php?username=...&password=...&type=m3u_plus&output=ts"
+                />
+                <button
+                  type="button"
+                  data-focusable="true"
+                  className="btn btn-ghost"
+                  style={{ flexShrink: 0, height: 44 }}
+                  onClick={() => setM3uKbOpen(true)}
+                  title="TV Ekran Klavyesi (URL)"
+                >
+                  <Keyboard size={18} />
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -714,7 +729,21 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Android Phone Remote Control Pairing Panel */}
+        <RemotePanel />
       </div>
+
+      {m3uKbOpen && (
+        <TvKeyboardModal
+          title="M3U / Xtream Linki Gir"
+          value={m3uUrl}
+          placeholder="https://..."
+          urlMode
+          onChange={setM3uUrl}
+          onClose={() => setM3uKbOpen(false)}
+        />
+      )}
 
       {/* Image Diagnostics Panel */}
       <div className="card-box">

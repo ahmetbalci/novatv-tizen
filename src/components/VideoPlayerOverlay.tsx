@@ -28,6 +28,7 @@ import type {
 } from '../player/types';
 import { isTizenRuntime } from '../services/urlParser';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
+import { remoteClient } from '../remote/remoteClient';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 
 interface VideoPlayerOverlayProps {
@@ -258,6 +259,89 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     engineRef.current?.setAspectRatio(next);
     revealOsd();
   }, [aspectRatio, revealOsd]);
+
+  // Report live playback telemetry to the paired Android phone remote
+  useEffect(() => {
+    remoteClient.setPlaying({
+      key: item.key,
+      kind: item.kind,
+      title: item.title,
+      subtitle: item.subtitle || '',
+      poster: item.poster || item.backdrop || '',
+      status: playbackState,
+      position: currentSec,
+      duration: durationSec,
+      audio: audioTracks.map((t) => ({ index: t.index, label: t.label, active: t.active })),
+      subtitles: subtitleTracks.map((t) => ({ index: t.index, label: t.label, active: t.active })),
+      hasNext: Boolean(item.nextEpisode),
+      error: errorMsg,
+    });
+  }, [
+    item,
+    playbackState,
+    currentSec,
+    durationSec,
+    audioTracks,
+    subtitleTracks,
+    errorMsg,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      remoteClient.setPlaying(null);
+    };
+  }, []);
+
+  // Accept playback commands from the paired Android phone remote
+  useEffect(() => {
+    remoteClient.onPlayerCommand = (cmd) => {
+      switch (cmd.op) {
+        case 'toggle':
+          engineRef.current?.togglePlayPause();
+          revealOsd();
+          break;
+        case 'retry':
+          setErrorMsg('');
+          void engineRef.current?.load({
+            url: item.url,
+            fallbackUrl: item.fallbackUrl,
+            isLive: item.kind === 'live',
+            startPositionSec: currentTimeRef.current,
+            lowLatencyLive: playerSettings.lowLatencyLive,
+            aspectRatio,
+            preferredAudioLang: playerSettings.preferredAudioLang,
+            preferredSubtitleLang: playerSettings.preferredSubtitleLang,
+            useDevProxy: playerSettings.useDevProxy,
+          });
+          break;
+        case 'next':
+          if (item.nextEpisode && onPlayNextEpisode) onPlayNextEpisode(item.nextEpisode);
+          break;
+        case 'seekBy':
+          engineRef.current?.seekBy(cmd.value);
+          revealOsd();
+          break;
+        case 'seekTo':
+          engineRef.current?.seekTo(cmd.value);
+          revealOsd();
+          break;
+        case 'audio':
+          engineRef.current?.selectAudioTrack(cmd.value);
+          revealOsd();
+          break;
+        case 'subtitle':
+          engineRef.current?.selectSubtitleTrack(cmd.value);
+          revealOsd();
+          break;
+        case 'channel':
+          zapChannel(cmd.value);
+          break;
+      }
+    };
+    return () => {
+      remoteClient.onPlayerCommand = null;
+    };
+  }, [item, playerSettings, aspectRatio, onPlayNextEpisode, revealOsd, zapChannel]);
 
   // Dedicated TV Remote + Keyboard handling inside Player:
   // - Live TV OK (Enter) SHORT PRESS: Pause/Play (when OSD hidden) or click focused button (when OSD/drawer open)

@@ -31,9 +31,17 @@ import {
   saveWatchProgress,
   toggleFavorite,
 } from './services/storage';
-import { buildLiveStreamUrls, loadCatalogForAccount } from './services/xtreamApi';
-import { isTizenRuntime } from './services/urlParser';
+import {
+  buildLiveStreamUrls,
+  buildSeriesEpisodeStreamUrl,
+  buildVodStreamUrl,
+  fetchSeriesDetail,
+  loadCatalogForAccount,
+} from './services/xtreamApi';
+import { isTizenRuntime, parseIptvInput } from './services/urlParser';
 import { useGlobalSpatialNavigation } from './hooks/useRemoteControl';
+import { remoteClient } from './remote/remoteClient';
+import type { RemoteResult } from './remote/protocol';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
 import { LiveTvView } from './components/LiveTvView';
@@ -43,6 +51,7 @@ import { FavoritesView } from './components/FavoritesView';
 import { SearchView } from './components/SearchView';
 import { AccountsView } from './components/AccountsView';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
+import { ExitDialog } from './components/ExitDialog';
 import { clearFailedImageCache } from './components/SmartImage';
 
 const EMPTY_CATALOG: CatalogBundle = {
@@ -79,6 +88,8 @@ export const App: React.FC = () => {
   const [detailSeries, setDetailSeries] = useState<SeriesItem | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<PlayableItem | null>(null);
   const [activeLiveList, setActiveLiveList] = useState<LiveChannel[]>([]);
+  const [exitOpen, setExitOpen] = useState(false);
+  const [remoteSearchQuery, setRemoteSearchQuery] = useState('');
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) || accounts[0],
@@ -145,6 +156,10 @@ export const App: React.FC = () => {
   }, []);
 
   const handleBack = useCallback(() => {
+    if (exitOpen) {
+      setExitOpen(false);
+      return;
+    }
     if (activePlayerItem) {
       setActivePlayerItem(null);
       return;
@@ -156,8 +171,10 @@ export const App: React.FC = () => {
     }
     if (section !== 'home') {
       setSection('home');
+    } else if (isTizenRuntime()) {
+      setExitOpen(true);
     }
-  }, [activePlayerItem, detailMovie, detailSeries, section]);
+  }, [exitOpen, activePlayerItem, detailMovie, detailSeries, section]);
 
   useGlobalSpatialNavigation(handleBack, Boolean(activePlayerItem));
 
@@ -223,14 +240,252 @@ export const App: React.FC = () => {
     setSection('home');
   };
 
-  const handleAddAccount = (newAcc: IptvAccount) => {
-    const next = [...accounts, newAcc];
-    setAccounts(next);
-    saveAccounts(next);
-    setActiveAccountId(newAcc.id);
-    saveActiveAccountId(newAcc.id);
-    setSection('home');
-  };
+  const handleAddAccount = useCallback(
+    (newAcc: IptvAccount) => {
+      setAccounts((prev) => {
+        const next = [...prev, newAcc];
+        saveAccounts(next);
+        return next;
+      });
+      setActiveAccountId(newAcc.id);
+      saveActiveAccountId(newAcc.id);
+      setSection('home');
+    },
+    []
+  );
+
+  // Start Android phone remote client on mount & sync catalog readiness
+  useEffect(() => {
+    remoteClient.start();
+  }, []);
+
+  useEffect(() => {
+    remoteClient.setReady(!loadingCatalog && !catalogError);
+  }, [loadingCatalog, catalogError]);
+
+  // Handle commands sent from the paired Android phone remote (search, open, episode, M3U, text)
+  useEffect(() => {
+    remoteClient.onCommand = (cmd) => {
+      if (cmd.t === 'stop') {
+        setActivePlayerItem(null);
+        return;
+      }
+
+      if (cmd.t === 'typeText') {
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+          const proto =
+            active instanceof HTMLTextAreaElement
+              ? window.HTMLTextAreaElement.prototype
+              : window.HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (setter) setter.call(active, cmd.text);
+          else active.value = cmd.text;
+          active.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          setRemoteSearchQuery(cmd.text);
+          setSection('search');
+        }
+        return;
+      }
+
+      if (cmd.t === 'addAccount') {
+        const url = cmd.m3uUrl.trim();
+        if (!url) {
+          remoteClient.send({
+            t: 'accountResult',
+            ok: false,
+            message: 'M3U linki boş olamaz.',
+          });
+          return;
+        }
+        const parsed = parseIptvInput(url, cmd.name || 'Telefondan Eklenen IPTV');
+        const newAcc: IptvAccount = {
+          ...parsed,
+          id: `acc-${Date.now()}`,
+          createdAt: Date.now(),
+        };
+        handleAddAccount(newAcc);
+        remoteClient.send({
+          t: 'accountResult',
+          ok: true,
+          message: `"${newAcc.name}" TV'ye eklendi ve bağlanılıyor!`,
+        });
+        return;
+      }
+
+      if (cmd.t === 'search') {
+        const q = cmd.q.trim().toLocaleLowerCase('tr-TR');
+        const items: RemoteResult[] = [];
+        if (q.length >= 2) {
+          if (cmd.kind === 'all' || cmd.kind === 'movie') {
+            for (const m of catalog.vodMovies) {
+              if (m.name.toLocaleLowerCase('tr-TR').includes(q)) {
+                items.push({
+                  id: m.id,
+                  kind: 'movie',
+                  name: m.name,
+                  sub: m.year || m.categoryName || 'Film',
+                  poster: m.streamIcon,
+                });
+                if (items.length >= 40) break;
+              }
+            }
+          }
+          if (cmd.kind === 'all' || cmd.kind === 'series') {
+            for (const s of catalog.seriesList) {
+              if (s.name.toLocaleLowerCase('tr-TR').includes(q)) {
+                items.push({
+                  id: s.id,
+                  kind: 'series',
+                  name: s.name,
+                  sub: s.year || s.categoryName || 'Dizi',
+                  poster: s.cover,
+                });
+                if (items.length >= 70) break;
+              }
+            }
+          }
+          if (cmd.kind === 'all' || cmd.kind === 'live') {
+            for (const c of catalog.liveChannels) {
+              if (c.name.toLocaleLowerCase('tr-TR').includes(q)) {
+                items.push({
+                  id: c.id,
+                  kind: 'live',
+                  name: c.name,
+                  sub: c.categoryName || 'Canlı TV',
+                  poster: c.streamIcon,
+                });
+                if (items.length >= 100) break;
+              }
+            }
+          }
+        }
+        remoteClient.send({ t: 'results', q: cmd.q, kind: cmd.kind, items });
+        return;
+      }
+
+      if (cmd.t === 'open' && activeAccount) {
+        if (cmd.kind === 'live') {
+          const ch = catalog.liveChannels.find((c) => c.id === cmd.id);
+          if (ch) handlePlayLive(ch);
+        } else if (cmd.kind === 'movie') {
+          const m = catalog.vodMovies.find((x) => x.id === cmd.id);
+          if (m) {
+            const prog = progressMap[`movie:${m.id}`];
+            startPlaying({
+              key: `movie:${m.id}`,
+              id: m.id,
+              kind: 'movie',
+              title: m.name,
+              subtitle: [m.year, m.genre].filter(Boolean).join(' • '),
+              poster: m.streamIcon,
+              backdrop: m.backdrop || m.streamIcon,
+              url: buildVodStreamUrl(activeAccount, m),
+              resumePosition: prog && !prog.completed ? prog.position : 0,
+            });
+          }
+        } else if (cmd.kind === 'series') {
+          const s = catalog.seriesList.find((x) => x.id === cmd.id);
+          if (s) {
+            void fetchSeriesDetail(activeAccount, s, playerSettings.useDevProxy)
+              .then((detail) => {
+                const seasons = detail.seasons.map((n) => ({
+                  n,
+                  episodes: (detail.episodes[n] || []).map((ep) => {
+                    const key = `series:${detail.info.id}:s${ep.seasonNum}e${ep.episodeNum}`;
+                    const p = progressMap[key];
+                    const watched = p?.completed
+                      ? 1
+                      : p && p.duration > 0
+                        ? p.position / p.duration
+                        : 0;
+                    return { key, n: ep.episodeNum, title: ep.title, watched };
+                  }),
+                }));
+                remoteClient.send({
+                  t: 'episodes',
+                  seriesId: s.id,
+                  name: detail.info.name,
+                  seasons,
+                });
+              })
+              .catch(() => {
+                remoteClient.send({
+                  t: 'episodes',
+                  seriesId: s.id,
+                  name: s.name,
+                  seasons: [],
+                  error: 'Bölümler yüklenemedi.',
+                });
+              });
+          }
+        }
+        return;
+      }
+
+      if (cmd.t === 'episode' && activeAccount) {
+        const s = catalog.seriesList.find((x) => x.id === cmd.seriesId);
+        if (!s) return;
+        void fetchSeriesDetail(activeAccount, s, playerSettings.useDevProxy).then((detail) => {
+          for (const sNum of detail.seasons) {
+            const eps = detail.episodes[sNum] || [];
+            const idx = eps.findIndex(
+              (ep) => `series:${detail.info.id}:s${ep.seasonNum}e${ep.episodeNum}` === cmd.key
+            );
+            if (idx >= 0) {
+              const ep = eps[idx];
+              const nextEp = eps[idx + 1];
+              const prog = progressMap[cmd.key];
+              startPlaying({
+                key: cmd.key,
+                id: ep.id,
+                kind: 'series',
+                title: detail.info.name,
+                subtitle: `S${ep.seasonNum} B${ep.episodeNum} • ${ep.title}`,
+                poster: detail.info.cover,
+                backdrop: ep.cover || detail.info.backdrop,
+                url: buildSeriesEpisodeStreamUrl(activeAccount, ep),
+                seriesId: detail.info.id,
+                seasonNum: ep.seasonNum,
+                episodeNum: ep.episodeNum,
+                resumePosition: prog && !prog.completed ? prog.position : 0,
+                duration: ep.durationSecs,
+                nextEpisode: nextEp
+                  ? {
+                      key: `series:${detail.info.id}:s${nextEp.seasonNum}e${nextEp.episodeNum}`,
+                      id: nextEp.id,
+                      kind: 'series',
+                      title: detail.info.name,
+                      subtitle: `S${nextEp.seasonNum} B${nextEp.episodeNum} • ${nextEp.title}`,
+                      poster: detail.info.cover,
+                      backdrop: nextEp.cover || detail.info.backdrop,
+                      url: buildSeriesEpisodeStreamUrl(activeAccount, nextEp),
+                      seriesId: detail.info.id,
+                      seasonNum: nextEp.seasonNum,
+                      episodeNum: nextEp.episodeNum,
+                      duration: nextEp.durationSecs,
+                    }
+                  : undefined,
+              });
+              break;
+            }
+          }
+        });
+      }
+    };
+    return () => {
+      remoteClient.onCommand = null;
+    };
+  }, [
+    activeAccount,
+    catalog,
+    progressMap,
+    playerSettings.useDevProxy,
+    handleAddAccount,
+    handlePlayLive,
+    startPlaying,
+  ]);
 
   const handleDeleteAccount = (id: string) => {
     const next = accounts.filter((a) => a.id !== id);
@@ -457,6 +712,7 @@ export const App: React.FC = () => {
                 {section === 'search' && (
                   <SearchView
                     catalog={catalog}
+                    initialQuery={remoteSearchQuery}
                     onPlayLive={(ch) => handlePlayLive(ch)}
                     onOpenMovie={setDetailMovie}
                     onOpenSeries={setDetailSeries}
@@ -509,6 +765,9 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      {/* Tizen Home Exit Confirmation Dialog */}
+      {exitOpen && !activePlayerItem && <ExitDialog onCancel={() => setExitOpen(false)} />}
 
       {/* Fullscreen Video Player */}
       {activePlayerItem && (

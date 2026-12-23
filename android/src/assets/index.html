@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NovaTV Kumanda</title>
+<link rel="stylesheet" href="remote.css">
+</head>
+<body>
+<header>
+  <strong>Nova<span>TV</span></strong>
+  <div id="status" role="status"></div>
+</header>
+
+<main id="connect">
+  <div id="waiting">
+    <h1>TV bekleniyor</h1>
+    <ol>
+      <li>Telefon ile TV aynı Wi-Fi ağında olsun.</li>
+      <li>TV'de NovaTV'yi aç.</li>
+      <li><b>Hesaplar &amp; Ayarlar</b> bölümünde <b>Telefon Kumandası</b>'nı <b>Açık</b> yap.</li>
+    </ol>
+    <p class="muted">TV telefonu bir dakika içinde kendisi bulur. Bulamazsa TV'ye şu adresi yaz:</p>
+    <p id="address"></p>
+  </div>
+  <form id="pairing" hidden>
+    <h1>TV bulundu</h1>
+    <label for="code">TV'de <b>Telefon Kumandası</b> bölümünde yazan 6 haneli kodu gir:</label>
+    <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000">
+    <p id="pairError" role="alert"></p>
+    <button class="primary">Eşleştir</button>
+  </form>
+</main>
+
+<main id="search" hidden>
+  <form id="searchForm">
+    <input id="query" type="search" enterkeyhint="search" autocomplete="off" placeholder="Film, dizi veya kanal ara">
+  </form>
+  <div id="kinds" class="chips" role="group" aria-label="Kategori"></div>
+  <p id="hint" class="muted"></p>
+  <div id="results"></div>
+</main>
+
+<main id="remote" hidden>
+  <section id="player" hidden>
+    <div class="now">
+      <img id="poster" alt="" referrerpolicy="no-referrer">
+      <div>
+        <h1 id="title"></h1>
+        <p id="subtitle" class="muted"></p>
+        <p id="playState"></p>
+      </div>
+    </div>
+    <div id="timeline">
+      <input id="seek" type="range" min="0" value="0" aria-label="Konum">
+      <div class="times"><span id="pos"></span><span id="dur"></span></div>
+    </div>
+    <div class="transport">
+      <button data-seek="-30">−30</button>
+      <button data-seek="-10">−10</button>
+      <button id="channelDown" aria-label="Önceki kanal">CH −</button>
+      <button id="toggle" class="primary" aria-label="Oynat veya duraklat"></button>
+      <button id="channelUp" aria-label="Sonraki kanal">CH +</button>
+      <button data-seek="10">+10</button>
+      <button data-seek="30">+30</button>
+    </div>
+    <div class="actions">
+      <button id="audio">Dublaj</button>
+      <button id="subs">Altyazı</button>
+      <button id="next">Sonraki bölüm</button>
+      <button id="stop">Kapat</button>
+    </div>
+  </section>
+  <p id="idle" class="muted">TV'de şu an bir şey oynamıyor.</p>
+  <section class="pad" aria-label="Yön tuşları">
+    <button data-key="UP" aria-label="Yukarı">▲</button>
+    <button data-key="LEFT" aria-label="Sol">◀</button>
+    <button data-key="ENTER" class="ok">Tamam</button>
+    <button data-key="RIGHT" aria-label="Sağ">▶</button>
+    <button data-key="DOWN" aria-label="Aşağı">▼</button>
+    <button data-key="BACK" class="back">Geri</button>
+  </section>
+</main>
+
+<main id="tools" hidden>
+  <form id="m3uForm" class="card">
+    <h2>TV'ye IPTV / M3U Gönder</h2>
+    <p class="muted">M3U veya Xtream linkini telefondan yapıştır, TV'de otomatik kaydedilip açılsın.</p>
+    <input id="m3uName" type="text" autocomplete="off" placeholder="Hesap Adı (örn: Ev IPTV)">
+    <input id="m3uUrl" type="url" autocomplete="off" placeholder="https://sunucu:8080/get.php?username=...&password=...">
+    <p id="m3uStatus" role="status"></p>
+    <button class="primary">TV'ye Gönder ve Bağlan</button>
+  </form>
+
+  <form id="textForm" class="card">
+    <h2>TV'deki Kutuya Metin Yaz</h2>
+    <p class="muted">TV ekranında seçili arama/metin kutusuna telefon klavyesinden doğrudan metin gönder.</p>
+    <input id="tvText" type="text" autocomplete="off" placeholder="TV'ye gönderilecek metin...">
+    <button>TV'ye Yaz</button>
+  </form>
+</main>
+
+<nav hidden>
+  <button id="mini" hidden></button>
+  <div class="tabs">
+    <button data-tab="search">Ara</button>
+    <button data-tab="remote">Kumanda</button>
+    <button data-tab="tools">IPTV / Yaz</button>
+  </div>
+</nav>
+
+<div id="sheet" hidden>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="sheet-head"><h2 id="sheetTitle"></h2><button id="sheetClose">Kapat</button></div>
+    <div id="sheetTabs" class="chips"></div>
+    <div id="sheetList"></div>
+  </div>
+</div>
+<script src="remote.js"></script>
+</body>
+</html>

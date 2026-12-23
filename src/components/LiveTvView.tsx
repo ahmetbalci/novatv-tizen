@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Heart, Play, Radio, Tv } from 'lucide-react';
+import { Heart, Keyboard, Play, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
 import { fetchShortEpg } from '../services/xtreamApi';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
+import { TvKeyboardModal } from './TvKeyboard';
 
 interface LiveTvViewProps {
   account: IptvAccount;
@@ -27,6 +28,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 }) => {
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
+  const [kbOpen, setKbOpen] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<LiveChannel | null>(channels[0] || null);
   const [renderLimit, setRenderLimit] = useState(BATCH_SIZE);
   const [epg, setEpg] = useState<EpgEntry[]>([]);
@@ -97,15 +99,36 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             ({filtered.length} kanal)
           </span>
         </h1>
-        <input
-          type="text"
-          data-focusable="true"
-          className="search-input"
-          placeholder="Kanal adı veya numara ara..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <div className="toolbar-controls">
+          <input
+            type="text"
+            data-focusable="true"
+            className="search-input"
+            placeholder="Kanal adı veya numara ara..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button
+            type="button"
+            data-focusable="true"
+            className="btn btn-ghost"
+            onClick={() => setKbOpen(true)}
+            title="TV Ekran Klavyesi"
+          >
+            <Keyboard size={18} /> Klavye
+          </button>
+        </div>
       </div>
+
+      {kbOpen && (
+        <TvKeyboardModal
+          title="Canlı Kanal Ara"
+          value={query}
+          placeholder="Kanal adı veya numara..."
+          onChange={setQuery}
+          onClose={() => setKbOpen(false)}
+        />
+      )}
 
       <div className="live-layout">
         {/* Column 1: Categories */}

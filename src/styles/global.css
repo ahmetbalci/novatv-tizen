@@ -680,6 +680,134 @@ body.avplay-active #root {
   color: var(--text-secondary);
 }
 
+/* Netflix TV Style Search & Turkish On-Screen Keyboard */
+.search-tv-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 28px;
+}
+
+.search-kb-col {
+  width: 470px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  position: sticky;
+  top: 16px;
+}
+
+.search-results-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.tv-kb {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.tv-kb-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tv-kb-key {
+  flex: 1 0 32px;
+  height: 44px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.tv-kb-compact .tv-kb-key {
+  flex: 1 0 28px;
+  height: 40px;
+  font-size: 14px;
+}
+
+.tv-kb-key:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.tv-kb-key:focus {
+  background: #ffffff;
+  color: #08080c;
+  transform: scale(1.06);
+}
+
+.tv-kb-key-token {
+  flex: 1 0 84px;
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+.tv-kb-actions {
+  margin-top: 4px;
+}
+
+.tv-kb-action {
+  flex: 1 0 74px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.tv-kb-action.active {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.tv-kb-space {
+  flex: 2 0 110px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.tv-kb-done {
+  flex: 1 0 86px;
+  font-size: 13px;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.tv-kb-modal {
+  width: 100%;
+  max-width: 740px;
+  background: #0c0d13;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  padding: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.85);
+}
+
+@media (max-width: 1100px) {
+  .search-tv-layout {
+    flex-direction: column;
+  }
+  .search-kb-col {
+    width: 100%;
+    position: static;
+  }
+}
+
 /* Live TV 3-Column Layout */
 .live-layout {
   display: grid;
@@ -1272,5 +1400,11 @@ body.avplay-active #root {
   }
   .home-rails > section {
     margin-bottom: 34px;
+  }
+  .tv-kb-row > .tv-kb-key {
+    margin: 0 6px 6px 0;
+  }
+  .search-tv-layout > .search-kb-col {
+    margin-right: 26px;
   }
 }

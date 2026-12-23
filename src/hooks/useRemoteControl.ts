@@ -259,11 +259,27 @@ export function useGlobalSpatialNavigation(
 
     const handler = (e: KeyboardEvent) => {
       const tag = (document.activeElement?.tagName || '').toUpperCase();
+
+      // Samsung Tizen native IME Done (65376) & Cancel (65385): exit input cleanly
+      if (e.keyCode === 65376 || e.keyCode === 65385) {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        e.preventDefault();
+        return;
+      }
+
       const action = mapKeyEventToAction(e);
       if (!action) return;
 
       if (action === 'BACK') {
         e.preventDefault();
+        if (tag === 'INPUT' || tag === 'TEXTAREA') {
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+          return;
+        }
         onBack();
         return;
       }
