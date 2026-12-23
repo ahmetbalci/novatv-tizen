@@ -376,8 +376,10 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <>
-                {section === 'home' && (
+                {section === 'home' && activeAccount && (
                   <HomeView
+                    account={activeAccount}
+                    useDevProxy={playerSettings.useDevProxy}
                     catalog={catalog}
                     continueWatching={continueWatching}
                     watchHistory={watchHistory}
@@ -413,8 +415,10 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {section === 'movies' && (
+                {section === 'movies' && activeAccount && (
                   <MediaGridView
+                    account={activeAccount}
+                    useDevProxy={playerSettings.useDevProxy}
                     mode="movies"
                     categories={catalog.vodCategories}
                     movies={catalog.vodMovies}
@@ -422,8 +426,10 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {section === 'series' && (
+                {section === 'series' && activeAccount && (
                   <MediaGridView
+                    account={activeAccount}
+                    useDevProxy={playerSettings.useDevProxy}
                     mode="series"
                     categories={catalog.seriesCategories}
                     series={catalog.seriesList}

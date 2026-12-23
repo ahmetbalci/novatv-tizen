@@ -15,6 +15,7 @@ import {
   fetchSeriesDetail,
   fetchVodDetail,
 } from '../services/xtreamApi';
+import { setCachedPoster } from '../services/posterEnricher';
 import { SmartImage } from './SmartImage';
 
 interface DetailModalProps {
@@ -59,7 +60,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       setSeriesDetail(null);
       fetchVodDetail(account, movie, useDevProxy)
         .then((full) => {
-          if (!cancelled) setMovieInfo(full);
+          if (!cancelled) {
+            setMovieInfo(full);
+            if (full.streamIcon || full.backdrop) {
+              setCachedPoster(account.id, 'movie', movie.id, full.streamIcon || full.backdrop || '');
+            }
+          }
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -70,6 +76,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         .then((detail) => {
           if (!cancelled) {
             setSeriesDetail(detail);
+            if (detail.info.cover || detail.info.backdrop) {
+              setCachedPoster(
+                account.id,
+                'series',
+                series.id,
+                detail.info.cover || detail.info.backdrop || ''
+              );
+            }
             if (detail.seasons.length > 0) {
               setSelectedSeason(detail.seasons[0]);
             }

@@ -3,6 +3,7 @@ import { Clapperboard, Clock, Film, Heart, Info, Play, Star, Tv } from 'lucide-r
 import type {
   CatalogBundle,
   FavoriteItem,
+  IptvAccount,
   LiveChannel,
   NavSection,
   PlayableItem,
@@ -10,9 +11,12 @@ import type {
   VodMovie,
   WatchProgress,
 } from '../types/iptv';
+import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
 import { SmartImage } from './SmartImage';
 
 interface HomeViewProps {
+  account: IptvAccount;
+  useDevProxy: boolean;
   catalog: CatalogBundle;
   continueWatching: WatchProgress[];
   watchHistory: WatchProgress[];
@@ -31,6 +35,8 @@ function formatRemaining(pos: number, dur: number): string {
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
+  account,
+  useDevProxy,
   catalog,
   continueWatching,
   watchHistory,
@@ -314,7 +320,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onOpenMovie(movie)}
                 >
                   <div className="poster-thumb">
-                    <SmartImage src={movie.streamIcon} alt={movie.name} variant="poster" />
+                    <SmartImage
+                      src={getCachedPoster(account.id, 'movie', movie.id) || movie.streamIcon}
+                      secondarySrc={movie.backdrop}
+                      onRecoverSrc={() =>
+                        resolvePosterFromDetail(account, useDevProxy, 'movie', movie)
+                      }
+                      alt={movie.name}
+                      variant="poster"
+                    />
                     {movie.rating && <span className="poster-rating">★ {movie.rating}</span>}
                   </div>
                   <div className="poster-meta">
@@ -355,7 +369,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onOpenSeries(ser)}
                 >
                   <div className="poster-thumb">
-                    <SmartImage src={ser.cover} alt={ser.name} variant="poster" />
+                    <SmartImage
+                      src={getCachedPoster(account.id, 'series', ser.id) || ser.cover}
+                      secondarySrc={ser.backdrop}
+                      onRecoverSrc={() =>
+                        resolvePosterFromDetail(account, useDevProxy, 'series', ser)
+                      }
+                      alt={ser.name}
+                      variant="poster"
+                    />
                     {ser.rating && <span className="poster-rating">★ {ser.rating}</span>}
                   </div>
                   <div className="poster-meta">

@@ -629,7 +629,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           <div>
             <h2 style={{ margin: 0, fontSize: 18 }}>Görsel Yükleme Tanısı</h2>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-              Yüklenen: <strong>{diagSnapshot.loaded}</strong> • Hatalı / Eksik:{' '}
+              Yüklenen: <strong>{diagSnapshot.loaded}</strong> • Detaydan Kurtarılan:{' '}
+              <strong style={{ color: '#22c55e' }}>{diagSnapshot.recovered}</strong> • Hatalı / Eksik:{' '}
               <strong>{diagSnapshot.failed}</strong>
             </div>
           </div>

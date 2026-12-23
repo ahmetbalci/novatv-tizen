@@ -409,6 +409,8 @@ export async function fetchVodDetail(
     const data = await fetchJson<{
       info?: {
         movie_image?: string;
+        cover_big?: string;
+        poster?: string;
         backdrop_path?: string[] | string;
         plot?: string;
         description?: string;
@@ -429,7 +431,11 @@ export async function fetchVodDetail(
     return {
       ...movie,
       streamIcon:
-        normalizeImageUrl(info?.movie_image, account.serverUrl, 'poster') || movie.streamIcon,
+        normalizeImageUrl(
+          info?.movie_image || info?.cover_big || info?.poster,
+          account.serverUrl,
+          'poster'
+        ) || movie.streamIcon,
       backdrop: extractBackdrop(info?.backdrop_path, account.serverUrl) || movie.backdrop,
       plot: info?.plot || info?.description || movie.plot,
       cast: info?.cast || info?.actors || movie.cast,

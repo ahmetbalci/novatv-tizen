@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   isTizenRuntime,
   normalizeImageUrl,
@@ -9,6 +9,11 @@ import {
 interface SmartImageProps {
   src?: string;
   secondarySrc?: string;
+  /**
+   * Optional async recovery function (e.g. fetch get_vod_info / get_series_info)
+   * invoked automatically ONLY when the card is in the viewport and initial URLs are empty/broken.
+   */
+  onRecoverSrc?: () => Promise<string>;
   alt: string;
   variant?: 'poster' | 'backdrop' | 'logo';
   className?: string;
@@ -25,6 +30,7 @@ export interface FailedImageRecord {
 const diagnostics = {
   loaded: 0,
   failed: 0,
+  recovered: 0,
   recentFailures: [] as FailedImageRecord[],
 };
 
@@ -37,7 +43,7 @@ function maskSecrets(url: string): string {
 function recordFailure(title: string, url: string, reason: string) {
   diagnostics.failed += 1;
   const masked = maskSecrets(url || '(boş URL)');
-  if (diagnostics.recentFailures.some((f) => f.url === masked)) return;
+  if (diagnostics.recentFailures.some((f) => f.url === masked && f.title === title)) return;
   diagnostics.recentFailures.unshift({
     title: title || 'İsimsiz',
     url: masked,
@@ -52,6 +58,7 @@ export function getImageDiagnostics() {
   return {
     loaded: diagnostics.loaded,
     failed: diagnostics.failed,
+    recovered: diagnostics.recovered,
     recentFailures: [...diagnostics.recentFailures],
   };
 }
@@ -59,13 +66,10 @@ export function getImageDiagnostics() {
 export function clearFailedImageCache(): void {
   diagnostics.loaded = 0;
   diagnostics.failed = 0;
+  diagnostics.recovered = 0;
   diagnostics.recentFailures.length = 0;
 }
 
-/**
- * Generates a clean monogram badge (e.g. "TRT 1", "ATV", "STAR", "BEIN") for Live TV channels
- * whose provider logo URL is empty or unreachable.
- */
 export function ChannelBadgeFallback({
   name,
   className = 'channel-logo',
@@ -126,16 +130,10 @@ export function ChannelBadgeFallback({
   );
 }
 
-/**
- * Builds an ordered list of candidate image URLs to try:
- * 1) Primary URL (direct or proxy depending on HTTPS custom port)
- * 2) Alternate mode (proxy if direct failed, or direct if proxy failed)
- * 3) Protocol flip (http <-> https) via proxy/direct if provider mismatched protocol
- * 4) Secondary URL (e.g. backdrop_path when cover is broken)
- */
 function buildCandidateList(
   primaryRaw?: string,
   secondaryRaw?: string,
+  recoveredRaw?: string,
   variant: 'poster' | 'backdrop' | 'logo' = 'poster'
 ): string[] {
   const candidates: string[] = [];
@@ -158,7 +156,6 @@ function buildCandidateList(
       if (canProxy) pushUnique(resolveImageProxyUrl(norm));
     }
 
-    // Also try original un-resized TMDB or protocol flip if the first attempts fail
     if (norm.startsWith('http://')) {
       const httpsAlt = norm.replace(/^http:\/\//i, 'https://');
       pushUnique(canProxy ? resolveImageProxyUrl(httpsAlt) : httpsAlt);
@@ -168,6 +165,10 @@ function buildCandidateList(
     }
   };
 
+  // If a recovered poster from get_vod_info / get_series_info arrived, prioritize it!
+  if (recoveredRaw) {
+    addForUrl(recoveredRaw);
+  }
   addForUrl(primaryRaw);
   if (secondaryRaw && secondaryRaw !== primaryRaw) {
     addForUrl(secondaryRaw);
@@ -179,44 +180,114 @@ function buildCandidateList(
 export const SmartImage: React.FC<SmartImageProps> = ({
   src,
   secondarySrc,
+  onRecoverSrc,
   alt,
   variant = 'poster',
   className,
   style,
   fallback,
 }) => {
+  const [recoveredSrc, setRecoveredSrc] = useState('');
+  const [recoverAttempted, setRecoverAttempted] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const fallbackRef = useRef<HTMLDivElement | null>(null);
+
   const candidates = useMemo(
-    () => buildCandidateList(src, secondarySrc, variant),
-    [src, secondarySrc, variant]
+    () => buildCandidateList(src, secondarySrc, recoveredSrc, variant),
+    [src, secondarySrc, recoveredSrc, variant]
   );
 
   const [idx, setIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    setRecoveredSrc('');
+    setRecoverAttempted(false);
+    setRecovering(false);
     setIdx(0);
     setLoaded(false);
-    if (candidates.length === 0 && alt) {
-      recordFailure(alt, src || '', 'Sunucudan görsel URL boş geldi');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, secondarySrc, variant]);
+
+  const exhausted = candidates.length === 0 || idx >= candidates.length;
+
+  // When all initial URLs are empty/failed AND the fallback box enters the viewport,
+  // automatically call onRecoverSrc (get_vod_info / get_series_info) to fetch the real poster!
+  useEffect(() => {
+    if (!exhausted || !onRecoverSrc || recoverAttempted) return;
+    const node = fallbackRef.current;
+    if (!node) return;
+
+    let cancelled = false;
+    const triggerRecover = () => {
+      setRecoverAttempted(true);
+      setRecovering(true);
+      onRecoverSrc()
+        .then((found) => {
+          if (cancelled) return;
+          if (found && found !== src) {
+            diagnostics.recovered += 1;
+            setRecoveredSrc(found);
+            setIdx(0);
+            setLoaded(false);
+          } else {
+            recordFailure(alt, src || '', 'Liste ve detay API görseli bulunamadı');
+          }
+        })
+        .catch(() => {
+          if (!cancelled) recordFailure(alt, src || '', 'Detay görsel kurtarma hatası');
+        })
+        .finally(() => {
+          if (!cancelled) setRecovering(false);
+        });
+    };
+
+    if (typeof IntersectionObserver === 'undefined') {
+      triggerRecover();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          observer.disconnect();
+          triggerRecover();
+        }
+      },
+      { rootMargin: '250px 0px' }
+    );
+
+    observer.observe(node);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [exhausted, onRecoverSrc, recoverAttempted, src, alt]);
 
   const handleFail = useCallback(
     (reason: string) => {
       if (idx + 1 < candidates.length) {
         setIdx((prev) => prev + 1);
       } else {
-        recordFailure(alt, src || secondarySrc || '', reason);
+        if (!onRecoverSrc || recoverAttempted) {
+          recordFailure(alt, recoveredSrc || src || secondarySrc || '', reason);
+        }
         setIdx(candidates.length);
       }
     },
-    [idx, candidates.length, alt, src, secondarySrc]
+    [idx, candidates.length, onRecoverSrc, recoverAttempted, alt, recoveredSrc, src, secondarySrc]
   );
 
-  if (candidates.length === 0 || idx >= candidates.length) {
-    if (fallback !== undefined) return <>{fallback}</>;
-    return <div className="poster-fallback">{alt}</div>;
+  if (exhausted) {
+    if (fallback !== undefined) {
+      return <>{fallback}</>;
+    }
+    return (
+      <div ref={fallbackRef} className={`poster-fallback${recovering ? ' img-loading' : ''}`}>
+        {alt}
+      </div>
+    );
   }
 
   const activeUrl = candidates[idx];

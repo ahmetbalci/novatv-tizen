@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpDown, Clapperboard, Film, Filter } from 'lucide-react';
-import type { Category, SeriesItem, VodMovie } from '../types/iptv';
+import type { Category, IptvAccount, SeriesItem, VodMovie } from '../types/iptv';
+import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
 import { SmartImage } from './SmartImage';
 
 interface MediaGridViewProps {
+  account: IptvAccount;
+  useDevProxy: boolean;
   mode: 'movies' | 'series';
   categories: Category[];
   movies?: VodMovie[];
@@ -113,6 +116,8 @@ function sortItems<T extends VodMovie | SeriesItem>(list: T[], sortBy: SortKey):
 }
 
 export const MediaGridView: React.FC<MediaGridViewProps> = ({
+  account,
+  useDevProxy,
   mode,
   categories,
   movies = [],
@@ -296,8 +301,11 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                   >
                     <div className="poster-thumb">
                       <SmartImage
-                        src={m.streamIcon}
+                        src={getCachedPoster(account.id, 'movie', m.id) || m.streamIcon}
                         secondarySrc={m.backdrop}
+                        onRecoverSrc={() =>
+                          resolvePosterFromDetail(account, useDevProxy, 'movie', m)
+                        }
                         alt={m.name}
                         variant="poster"
                       />
@@ -322,8 +330,11 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                   >
                     <div className="poster-thumb">
                       <SmartImage
-                        src={s.cover}
+                        src={getCachedPoster(account.id, 'series', s.id) || s.cover}
                         secondarySrc={s.backdrop}
+                        onRecoverSrc={() =>
+                          resolvePosterFromDetail(account, useDevProxy, 'series', s)
+                        }
                         alt={s.name}
                         variant="poster"
                       />
