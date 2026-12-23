@@ -4,7 +4,20 @@ import * as babel from '@babel/core';
 import postcssCssVariables from 'postcss-css-variables';
 import http from 'node:http';
 import https from 'node:https';
+import { execSync } from 'node:child_process';
 import { URL } from 'node:url';
+
+function readLocalGitCommit(): string {
+  const envSha = (process.env.GITHUB_SHA || '').slice(0, 7);
+  if (envSha) return envSha;
+  try {
+    return execSync('git rev-parse --short HEAD').toString().trim() || 'local';
+  } catch {
+    return 'local';
+  }
+}
+
+const APP_COMMIT = readLocalGitCommit();
 
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
 const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, rejectUnauthorized: false });
@@ -307,6 +320,9 @@ function tizenLegacyTranspilePlugin(): Plugin {
 
 export default defineConfig({
   base: './',
+  define: {
+    __APP_COMMIT__: JSON.stringify(APP_COMMIT),
+  },
   plugins: [react(), iptvDevProxyPlugin(), tizenLegacyTranspilePlugin()],
   css: {
     postcss: {
