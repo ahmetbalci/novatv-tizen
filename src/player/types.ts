@@ -18,7 +18,7 @@ export interface MediaTrack {
 }
 
 export interface StreamStats {
-  engine: 'Samsung AVPlay (Donanım)' | 'HLS.js' | 'MPEG-TS.js' | 'HTML5 Video';
+  engine: 'Samsung AVPlay (Donanım)' | 'HLS.js' | 'MPEG-TS.js' | 'HTML5 Video' | 'FFmpeg';
   resolution?: string;
   bitrateKbps?: number;
   codec?: string;

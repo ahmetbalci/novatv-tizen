@@ -29,11 +29,13 @@ function slugify(text: string): string {
   );
 }
 
+const EPISODE_PATTERN = /\bS(\d{1,2})\s?E(\d{1,4})\b/i;
+
 function detectKind(url: string, group: string, title: string): 'live' | 'movie' | 'series' {
   const lowUrl = url.toLowerCase();
   const lowGroup = group.toLowerCase();
 
-  if (lowUrl.includes('/series/') || /\bS\d{1,2}\s?E\d{1,2}\b/i.test(title)) {
+  if (lowUrl.includes('/series/') || EPISODE_PATTERN.test(title)) {
     return 'series';
   }
   if (
@@ -136,18 +138,48 @@ export function parseM3uPlaylist(content: string): ParsedM3uCatalog {
       if (!seriesCatMap.has(catId)) {
         seriesCatMap.set(catId, { id: catId, name: group });
       }
-      const baseTitle = name.replace(/\s+S\d{1,2}\s?E\d{1,2}.*$/i, '').trim() || name;
+      const match = name.match(EPISODE_PATTERN);
+      const baseTitle =
+        (match ? name.slice(0, match.index).replace(/[\s\-–|:.]+$/, '') : name) || name;
       const key = `${catId}:${baseTitle.toLowerCase()}`;
-      if (!seriesMap.has(key)) {
-        seriesMap.set(key, {
+      let series = seriesMap.get(key);
+      if (!series) {
+        series = {
           id: `m3u-ser-${seriesMap.size + 1}`,
           name: baseTitle,
           cover: logo,
           categoryId: catId,
           categoryName: group,
-          plot: `M3U listeden ayrıştırıldı: ${url}`,
+          m3uEpisodes: {},
+        };
+        seriesMap.set(key, series);
+      }
+
+      const seasonNum = match ? Number(match[1]) : 1;
+      const seasons = series.m3uEpisodes!;
+      const season = (seasons[seasonNum] ??= []);
+      const episodeNum = match ? Number(match[2]) : season.length + 1;
+      // The same episode can be listed more than once (e.g. mirrors); keep the first one
+      if (!season.some((ep) => ep.episodeNum === episodeNum)) {
+        const episodeTitle = match
+          ? name.slice(match.index! + match[0].length).replace(/^[\s\-–|:.]+/, '')
+          : name;
+        season.push({
+          id: `${series.id}-s${seasonNum}e${episodeNum}`,
+          episodeNum,
+          seasonNum,
+          title: episodeTitle || `Bölüm ${episodeNum}`,
+          containerExtension: extractExtension(url),
+          cover: logo || undefined,
+          streamUrl: url,
         });
       }
+    }
+  }
+
+  for (const series of seriesMap.values()) {
+    for (const season of Object.values(series.m3uEpisodes!)) {
+      season.sort((a, b) => a.episodeNum - b.episodeNum);
     }
   }
 

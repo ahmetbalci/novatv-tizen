@@ -204,8 +204,6 @@ export class TizenAvPlayEngine implements PlayerEngine {
             this.durationSec = 0;
           }
 
-          this.discoverTracks(options);
-
           if (!options.isLive && options.startPositionSec && options.startPositionSec > 5) {
             try {
               avplay.seekTo(Math.floor(options.startPositionSec * 1000));
@@ -216,6 +214,8 @@ export class TizenAvPlayEngine implements PlayerEngine {
 
           avplay.play();
           this.callbacks.onStateChange('playing');
+          // Track selection is only reliable once AVPlay is in the PLAYING state
+          this.discoverTracks(options);
         },
         (err) => {
           if (this.destroyed) return;

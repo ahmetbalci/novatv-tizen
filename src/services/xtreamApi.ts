@@ -365,6 +365,14 @@ export async function fetchSeriesDetail(
   if (account.type === 'demo') {
     return getDemoSeriesDetail(series);
   }
+  // M3U playlists already contain every episode (also when an Xtream account fell back to M3U)
+  if (series.m3uEpisodes) {
+    return {
+      info: series,
+      seasons: Object.keys(series.m3uEpisodes).map(Number).sort((a, b) => a - b),
+      episodes: series.m3uEpisodes,
+    };
+  }
   if (account.type !== 'xtream' || !account.serverUrl) {
     return { info: series, seasons: [], episodes: {} };
   }

@@ -2,6 +2,14 @@ import Hls from 'hls.js';
 import mpegts from 'mpegts.js';
 import { resolveNetworkUrl } from '../services/urlParser';
 import {
+  canPlayDirectly,
+  FfmpegSession,
+  needsVideoTranscode,
+  probeMedia,
+  type MediaProbe,
+  type ProbedTrack,
+} from './ffmpegSource';
+import {
   cleanSubtitleText,
   formatLanguageLabel,
   normalizeLangCode,
@@ -28,7 +36,21 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   private activeSubtitleIndex: number | null = null;
   private triedFallback = false;
   private destroyed = false;
-  private engineLabel: 'HLS.js' | 'MPEG-TS.js' | 'HTML5 Video' = 'HTML5 Video';
+  private engineLabel: 'HLS.js' | 'MPEG-TS.js' | 'HTML5 Video' | 'FFmpeg' =
+    'HTML5 Video';
+  private loadId = 0;
+  private syncOffsetSec = 0;
+  // Set while a movie file is played through FFmpeg (PC only)
+  private remux: {
+    url: string;
+    probe: MediaProbe;
+    audio?: number;
+    transcode: boolean;
+    session: FfmpegSession;
+    startedAt: number;
+  } | null = null;
+  private pendingSeek: number | null = null;
+  private seekTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(videoEl: HTMLVideoElement, callbacks: PlayerCallbacks) {
     this.video = videoEl;
@@ -65,13 +87,24 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   private onTimeUpdate = () => {
     if (this.destroyed) return;
     const isLive = this.currentOptions?.isLive ?? false;
-    const dur = Number.isFinite(this.video.duration) ? this.video.duration : 0;
-    this.callbacks.onTimeUpdate(this.video.currentTime || 0, isLive ? 0 : dur);
+    if (this.pendingSeek !== null) return;
+    this.callbacks.onTimeUpdate(this.position(), isLive ? 0 : this.duration());
     this.syncActiveTextTrackCue();
   };
 
+  private position(): number {
+    return (this.remux?.session.offset ?? 0) + (this.video.currentTime || 0);
+  }
+
+  private duration(): number {
+    if (this.remux) return this.remux.probe.duration;
+    return Number.isFinite(this.video.duration) ? this.video.duration : 0;
+  }
+
   private onEnded = () => {
     if (this.destroyed) return;
+    // The converted stream also ends when the connection drops: continue from the same position
+    if (this.remux && this.duration() - this.position() > 30 && this.resumeRemux()) return;
     this.callbacks.onStateChange('ended');
     this.callbacks.onEnded();
   };
@@ -80,6 +113,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     if (this.destroyed) return;
     if (
       this.currentOptions &&
+      !this.remux &&
       !this.currentOptions.isLive &&
       this.currentOptions.startPositionSec &&
       this.currentOptions.startPositionSec > 5 &&
@@ -92,6 +126,11 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       }
     }
     this.emitStats();
+    if (this.remux) {
+      // The browser found no decoder for the video and would only play the sound
+      if (this.video.videoWidth === 0 && !this.remux.transcode) this.transcodeRemux();
+      return;
+    }
     if (!this.hls) {
       this.refreshNativeTracks();
     }
@@ -99,6 +138,13 @@ export class WebHybridPlayerEngine implements PlayerEngine {
 
   private onVideoError = () => {
     if (this.destroyed) return;
+    if (this.remux) {
+      if (this.remux.probe.video!.codec !== 'h264' && !this.remux.transcode) {
+        this.transcodeRemux();
+        return;
+      }
+      if (this.resumeRemux()) return;
+    }
     if (this.tryFallback()) return;
     const mediaErr = this.video.error;
     const codeMsg = mediaErr ? `Kod ${mediaErr.code}` : 'Bilinmeyen medya hatası';
@@ -124,6 +170,10 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   }
 
   private cleanupEngines(): void {
+    if (this.seekTimer) clearTimeout(this.seekTimer);
+    this.pendingSeek = null;
+    this.remux?.session.close();
+    this.remux = null;
     if (this.hls) {
       this.hls.destroy();
       this.hls = null;
@@ -148,6 +198,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   }
 
   private async openSource(rawUrl: string, options: LoadOptions): Promise<void> {
+    const loadId = ++this.loadId;
     this.cleanupEngines();
     this.callbacks.onStateChange('loading');
     this.setAspectRatio(options.aspectRatio || 'contain');
@@ -236,12 +287,80 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       return;
     }
 
+    if (!options.isLive && options.useDevProxy !== false) {
+      const probe = await probeMedia(rawUrl);
+      if (this.destroyed || loadId !== this.loadId) return;
+      if (probe && !canPlayDirectly(probe)) {
+        this.startRemux(rawUrl, probe, options);
+        return;
+      }
+      if (probe) this.audioTracks = probe.audio.map((t) => this.toMediaTrack(t, true));
+    }
+
     this.engineLabel = 'HTML5 Video';
     this.video.src = url;
     this.video.load();
     void this.video.play().catch(() => {
       this.callbacks.onStateChange('paused');
     });
+  }
+
+  private toMediaTrack(track: ProbedTrack, active: boolean): MediaTrack {
+    const label = formatLanguageLabel(track.language, track.title);
+    return {
+      id: `file-${track.streamIndex}`,
+      index: track.streamIndex,
+      label: track.channels ? `${label} • ${track.channels}ch` : label,
+      language: normalizeLangCode(track.language),
+      codec: track.codec.toUpperCase(),
+      active,
+    };
+  }
+
+  private startRemux(url: string, probe: MediaProbe, options: LoadOptions): void {
+    const speaks = (t: ProbedTrack, lang?: string) => normalizeLangCode(t.language) === lang;
+    const audio =
+      probe.audio.find((t) => speaks(t, options.preferredAudioLang)) ||
+      probe.audio.find((t) => t.isDefault) ||
+      probe.audio[0];
+    const subtitle = probe.subtitles
+      .filter((t) => speaks(t, options.preferredSubtitleLang))
+      .sort((a, b) => Number(a.forced) - Number(b.forced))[0];
+
+    this.engineLabel = 'FFmpeg';
+    this.audioTracks = probe.audio.map((t) => this.toMediaTrack(t, t === audio));
+    this.subtitleTracks = probe.subtitles.map((t) => this.toMediaTrack(t, t === subtitle));
+    this.activeSubtitleIndex = subtitle?.streamIndex ?? null;
+    this.callbacks.onTracksUpdate([...this.audioTracks], [...this.subtitleTracks]);
+    this.openRemux(
+      { url, probe, audio: audio?.streamIndex, transcode: needsVideoTranscode(probe) },
+      options.startPositionSec || 0
+    );
+  }
+
+  private openRemux(
+    source: { url: string; probe: MediaProbe; audio?: number; transcode: boolean },
+    start: number
+  ): void {
+    this.remux?.session.close();
+    const session = new FfmpegSession(source.url, source.probe, { ...source, start });
+    this.remux = { ...source, session, startedAt: start };
+    this.callbacks.onStateChange('loading');
+    this.video.src = session.src;
+    void this.video.play().catch(() => {
+      if (this.remux?.session === session) this.callbacks.onStateChange('paused');
+    });
+  }
+
+  private transcodeRemux(): void {
+    if (this.remux) this.openRemux({ ...this.remux, transcode: true }, this.position());
+  }
+
+  /** Restarts after a dropped connection, but only if the last attempt made progress. */
+  private resumeRemux(): boolean {
+    if (!this.remux || this.position() - this.remux.startedAt < 5) return false;
+    this.openRemux(this.remux, this.position());
+    return true;
   }
 
   private refreshHlsTracks(options: LoadOptions, applyPreference = true): void {
@@ -322,6 +441,12 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       this.callbacks.onSubtitleCue('');
       return;
     }
+    if (this.remux) {
+      const time = this.position() - this.syncOffsetSec;
+      const text = this.remux.session.textAt(this.activeSubtitleIndex, time);
+      this.callbacks.onSubtitleCue(cleanSubtitleText(text));
+      return;
+    }
 
     const lines: string[] = [];
     for (let i = 0; i < this.video.textTracks.length; i++) {
@@ -374,6 +499,10 @@ export class WebHybridPlayerEngine implements PlayerEngine {
 
   seekTo(seconds: number): void {
     if (this.currentOptions?.isLive) return;
+    if (this.remux) {
+      this.seekRemux(seconds);
+      return;
+    }
     const dur = Number.isFinite(this.video.duration) ? this.video.duration : seconds;
     const clamped = Math.max(0, Math.min(seconds, dur));
     try {
@@ -383,11 +512,40 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     }
   }
 
+  private seekRemux(seconds: number): void {
+    const target = Math.max(0, Math.min(seconds, this.duration() - 1));
+    const local = target - this.remux!.session.offset;
+    const { buffered } = this.video;
+    if (this.seekTimer) clearTimeout(this.seekTimer);
+    for (let i = 0; i < buffered.length; i++) {
+      if (local >= buffered.start(i) && local < buffered.end(i) - 1) {
+        this.pendingSeek = null;
+        this.video.currentTime = local;
+        return;
+      }
+    }
+    // Wait for repeated key presses to finish before restarting FFmpeg at the new position
+    this.pendingSeek = target;
+    this.callbacks.onTimeUpdate(target, this.duration());
+    this.callbacks.onSubtitleCue('');
+    this.seekTimer = setTimeout(() => {
+      this.pendingSeek = null;
+      if (this.remux) this.openRemux(this.remux, target);
+    }, 400);
+  }
+
   seekBy(deltaSeconds: number): void {
-    this.seekTo((this.video.currentTime || 0) + deltaSeconds);
+    this.seekTo((this.pendingSeek ?? this.position()) + deltaSeconds);
   }
 
   selectAudioTrack(index: number): void {
+    if (this.remux) {
+      if (this.remux.audio === index) return;
+      this.audioTracks = this.audioTracks.map((t) => ({ ...t, active: t.index === index }));
+      this.callbacks.onTracksUpdate([...this.audioTracks], [...this.subtitleTracks]);
+      this.openRemux({ ...this.remux, audio: index }, this.pendingSeek ?? this.position());
+      return;
+    }
     if (this.hls) {
       this.hls.audioTrack = index;
       this.audioTracks = this.audioTracks.map((t) => ({ ...t, active: t.index === index }));
@@ -423,8 +581,9 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     this.callbacks.onTracksUpdate([...this.audioTracks], [...this.subtitleTracks]);
   }
 
-  setSubtitleSyncOffset(_offsetMs: number): void {
-    // Web cue timing offset is supported natively on Tizen AVPlay; kept as no-op on HTML5
+  setSubtitleSyncOffset(offsetMs: number): void {
+    // Only applies to subtitles read from movie files; HLS cues are timed by the browser
+    this.syncOffsetSec = offsetMs / 1000;
   }
 
   setAspectRatio(mode: 'contain' | 'cover' | 'stretch'): void {
@@ -442,6 +601,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
 
   destroy(): void {
     this.destroyed = true;
+    this.loadId++;
     this.video.removeEventListener('playing', this.onPlaying);
     this.video.removeEventListener('pause', this.onPause);
     this.video.removeEventListener('waiting', this.onWaiting);

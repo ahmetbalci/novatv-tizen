@@ -64,6 +64,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   onPlayNextEpisode,
   onClose,
 }) => {
+  const useAvPlay = isTizenRuntime() && Boolean(window.webapis?.avplay);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const engineRef = useRef<PlayerEngine | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -83,11 +84,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [osdVisible, setOsdVisible] = useState(true);
   const [drawer, setDrawer] = useState<DrawerMode>('none');
   const [aspectRatio, setAspectRatio] = useState<'contain' | 'cover' | 'stretch'>(
-    playerSettings.aspectRatio
+    useAvPlay && playerSettings.aspectRatio === 'cover' ? 'stretch' : playerSettings.aspectRatio
   );
   const [showNextBanner, setShowNextBanner] = useState(false);
-
-  const useAvPlay = isTizenRuntime() && Boolean(window.webapis?.avplay);
 
   const scheduleOsdHide = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -120,6 +119,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     setSubtitleCue('');
     setShowNextBanner(false);
     lastSavedSecRef.current = 0;
+    // The overlay stays mounted between episodes: never carry the previous position over
+    currentTimeRef.current = 0;
+    durationRef.current = 0;
+    setCurrentSec(item.resumePosition || 0);
+    setDurationSec(item.duration || 0);
 
     const engine = createPlayerEngine(videoRef.current, {
       onStateChange: (state) => setPlaybackState(state),
@@ -208,12 +212,15 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   );
 
   const cycleAspectRatio = useCallback(() => {
-    const order: Array<'contain' | 'cover' | 'stretch'> = ['contain', 'cover', 'stretch'];
+    // Samsung AVPlay cannot crop, so 'cover' is only offered in the browser player
+    const order: Array<'contain' | 'cover' | 'stretch'> = useAvPlay
+      ? ['contain', 'stretch']
+      : ['contain', 'cover', 'stretch'];
     const next = order[(order.indexOf(aspectRatio) + 1) % order.length];
     setAspectRatio(next);
     engineRef.current?.setAspectRatio(next);
     revealOsd();
-  }, [aspectRatio, revealOsd]);
+  }, [aspectRatio, revealOsd, useAvPlay]);
 
   // Dedicated TV Remote + Keyboard handling inside Player
   useEffect(() => {
@@ -696,7 +703,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             <div style={{ color: 'var(--text-secondary)', fontSize: 14, lineHeight: 1.5 }}>
               Bu yayında birden fazla ses kanalı bildirilmedi (tek varsayılan ses akışı aktif).
               {!useAvPlay &&
-                ' Not: MKV/TS içindeki çoklu ses kanalları Samsung TV AVPlay donanımında tam desteklenir.'}
+                ' Not: Bilgisayarda film dosyalarının içindeki sesleri görmek için FFmpeg kurulu olmalıdır.'}
             </div>
           ) : (
             audioTracks.map((track) => (

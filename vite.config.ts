@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
+import { ffmpegMediaPlugin } from './dev/ffmpegMediaPlugin';
 
 /**
  * Local Dev Proxy Plugin for PC Browser Testing:
@@ -126,7 +127,8 @@ function iptvDevProxyPlugin(): Plugin {
               }
 
               upRes.pipe(res);
-              req.on('close', () => {
+              // 'close' on req fires once the request is read; res tells when the player disconnects
+              res.on('close', () => {
                 upstream.destroy();
               });
             }
@@ -151,17 +153,38 @@ function iptvDevProxyPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
+/**
+ * Tizen opens the packaged app from local files, where browsers may refuse module scripts.
+ * The TV build is therefore a single classic script.
+ */
+function classicScriptPlugin(): Plugin {
+  return {
+    name: 'tizen-classic-script',
+    enforce: 'post',
+    transformIndexHtml: (html) =>
+      html
+        .replace(/<script type="module" crossorigin/g, '<script defer')
+        .replace(/<link rel="stylesheet" crossorigin/g, '<link rel="stylesheet"'),
+  };
+}
+
+export default defineConfig(({ mode }) => ({
   base: './',
-  plugins: [react(), iptvDevProxyPlugin()],
+  plugins: [
+    react(),
+    iptvDevProxyPlugin(),
+    ffmpegMediaPlugin(),
+    ...(mode === 'tizen' ? [classicScriptPlugin()] : []),
+  ],
   build: {
     target: 'es2020',
     outDir: 'dist',
     assetsDir: 'assets',
     sourcemap: false,
+    ...(mode === 'tizen' ? { rollupOptions: { output: { format: 'iife' as const } } } : {}),
   },
   server: {
     port: 5173,
     strictPort: true,
   },
-});
+}));

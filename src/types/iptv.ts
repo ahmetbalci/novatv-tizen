@@ -74,6 +74,8 @@ export interface SeriesItem {
   director?: string;
   genre?: string;
   lastModified?: string;
+  /** Episodes grouped by season; only set for series parsed from an M3U playlist */
+  m3uEpisodes?: Record<number, SeriesEpisode[]>;
 }
 
 export interface SeriesEpisode {

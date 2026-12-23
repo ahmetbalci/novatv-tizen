@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type {
   CatalogBundle,
@@ -43,6 +43,7 @@ import { FavoritesView } from './components/FavoritesView';
 import { SearchView } from './components/SearchView';
 import { AccountsView } from './components/AccountsView';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
+import { ExitDialog } from './components/ExitDialog';
 
 const EMPTY_CATALOG: CatalogBundle = {
   liveCategories: [],
@@ -77,6 +78,17 @@ export const App: React.FC = () => {
   const [detailSeries, setDetailSeries] = useState<SeriesItem | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<PlayableItem | null>(null);
   const [activeLiveList, setActiveLiveList] = useState<LiveChannel[]>([]);
+
+  const [exitDialogOpen, setExitDialogOpen] = useState(false);
+  const lastShellFocusRef = useRef<HTMLElement | null>(null);
+
+  // Return focus to where the user was once the player, detail or exit dialog closes
+  const overlayOpen = Boolean(activePlayerItem || detailMovie || detailSeries || exitDialogOpen);
+  useEffect(() => {
+    if (!overlayOpen && lastShellFocusRef.current?.isConnected) {
+      lastShellFocusRef.current.focus({ preventScroll: true });
+    }
+  }, [overlayOpen]);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) || accounts[0],
@@ -134,12 +146,29 @@ export const App: React.FC = () => {
       setDetailSeries(null);
       return;
     }
+    if (exitDialogOpen) {
+      setExitDialogOpen(false);
+      return;
+    }
     if (section !== 'home') {
       setSection('home');
+    } else if (isTizenRuntime()) {
+      setExitDialogOpen(true);
     }
-  }, [activePlayerItem, detailMovie, detailSeries, section]);
+  }, [activePlayerItem, detailMovie, detailSeries, exitDialogOpen, section]);
 
   useGlobalSpatialNavigation(handleBack, Boolean(activePlayerItem));
+
+  // Favorites are saved without M3U episodes, so take the current entry from the catalog
+  const openSeries = useCallback(
+    (series: SeriesItem) => {
+      const current = catalog.seriesList.find(
+        (s) => s.name === series.name && s.categoryId === series.categoryId
+      );
+      setDetailSeries(current?.m3uEpisodes ? current : series);
+    },
+    [catalog.seriesList]
+  );
 
   const startPlaying = useCallback(
     (item: PlayableItem) => {
@@ -265,199 +294,206 @@ export const App: React.FC = () => {
         year: detailSeries.releaseDate?.slice(0, 4),
         categoryId: detailSeries.categoryId,
         addedAt: Date.now(),
-        series: detailSeries,
+        series: { ...detailSeries, m3uEpisodes: undefined },
       });
     }
   };
 
   return (
     <>
-      {!activePlayerItem && (
-        <div className="app-shell">
-          <Sidebar
-            active={section}
-            accountName={activeAccount?.name || 'NovaTV'}
-            onSelect={setSection}
-          />
+      {/* Stays mounted during playback so category, search and scroll position are kept */}
+      <div
+        className="app-shell"
+        style={{ visibility: activePlayerItem ? 'hidden' : undefined }}
+        onFocus={(e) => {
+          lastShellFocusRef.current = e.target;
+        }}
+      >
+        <Sidebar
+          active={section}
+          accountName={activeAccount?.name || 'NovaTV'}
+          onSelect={setSection}
+        />
 
-          <main className="main-content">
-            {activeAccount?.type === 'demo' && section === 'home' && (
-              <div className="top-banner-notice">
-                <span>
-                  <strong>Demo Modu Aktif:</strong> Çoklu ses/altyazı ve Netflix arayüzünü hemen
-                  test edebilirsin. Kendi IPTV hesabına geçmek için sağdaki butona tıkla.
-                </span>
+        <main className="main-content">
+          {activeAccount?.type === 'demo' && section === 'home' && (
+            <div className="top-banner-notice">
+              <span>
+                <strong>Demo Modu Aktif:</strong> Çoklu ses/altyazı ve Netflix arayüzünü hemen
+                test edebilirsin. Kendi IPTV hesabına geçmek için sağdaki butona tıkla.
+              </span>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-accent btn-sm"
+                onClick={() => setSection('accounts')}
+              >
+                Kendi IPTV Hesabımı Bağla
+              </button>
+            </div>
+          )}
+
+          {loadingCatalog && section !== 'accounts' ? (
+            <div
+              style={{
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 18,
+              }}
+            >
+              <div className="spinner" />
+              <div style={{ fontSize: 18, fontWeight: 700 }}>
+                {activeAccount?.name} yükleniyor...
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                Canlı TV, Filmler ve Diziler senkronize ediliyor
+              </div>
+            </div>
+          ) : catalogError && section !== 'accounts' ? (
+            <div
+              style={{
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 16,
+                padding: 40,
+                textAlign: 'center',
+              }}
+            >
+              <AlertCircle size={48} color="#ff5c6c" />
+              <h2 style={{ margin: 0 }}>IPTV Sunucusuna Bağlanılamadı</h2>
+              <p style={{ maxWidth: 580, color: 'var(--text-secondary)', margin: 0 }}>
+                {catalogError}
+              </p>
+              <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
                 <button
                   type="button"
                   data-focusable="true"
-                  className="btn btn-accent btn-sm"
+                  className="btn btn-accent"
+                  onClick={() => setReloadTick((t) => t + 1)}
+                >
+                  <RefreshCw size={18} /> Tekrar Dene
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  className="btn btn-ghost"
                   onClick={() => setSection('accounts')}
                 >
-                  Kendi IPTV Hesabımı Bağla
+                  Hesap Ayarlarına Git
                 </button>
               </div>
-            )}
+            </div>
+          ) : (
+            <>
+              {section === 'home' && (
+                <HomeView
+                  catalog={catalog}
+                  continueWatching={continueWatching}
+                  watchHistory={watchHistory}
+                  favorites={favorites}
+                  onPlayItem={startPlaying}
+                  onPlayLive={(ch) => handlePlayLive(ch)}
+                  onOpenMovie={setDetailMovie}
+                  onOpenSeries={openSeries}
+                  onNavigate={setSection}
+                />
+              )}
 
-            {loadingCatalog && section !== 'accounts' ? (
-              <div
-                style={{
-                  height: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 18,
-                }}
-              >
-                <div className="spinner" />
-                <div style={{ fontSize: 18, fontWeight: 700 }}>
-                  {activeAccount?.name} yükleniyor...
-                </div>
-                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Canlı TV, Filmler ve Diziler senkronize ediliyor
-                </div>
-              </div>
-            ) : catalogError && section !== 'accounts' ? (
-              <div
-                style={{
-                  height: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 16,
-                  padding: 40,
-                  textAlign: 'center',
-                }}
-              >
-                <AlertCircle size={48} color="#ff5c6c" />
-                <h2 style={{ margin: 0 }}>IPTV Sunucusuna Bağlanılamadı</h2>
-                <p style={{ maxWidth: 580, color: 'var(--text-secondary)', margin: 0 }}>
-                  {catalogError}
-                </p>
-                <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    className="btn btn-accent"
-                    onClick={() => setReloadTick((t) => t + 1)}
-                  >
-                    <RefreshCw size={18} /> Tekrar Dene
-                  </button>
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    className="btn btn-ghost"
-                    onClick={() => setSection('accounts')}
-                  >
-                    Hesap Ayarlarına Git
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                {section === 'home' && (
-                  <HomeView
-                    catalog={catalog}
-                    continueWatching={continueWatching}
-                    watchHistory={watchHistory}
-                    favorites={favorites}
-                    onPlayItem={startPlaying}
-                    onPlayLive={(ch) => handlePlayLive(ch)}
-                    onOpenMovie={setDetailMovie}
-                    onOpenSeries={setDetailSeries}
-                    onNavigate={setSection}
-                  />
-                )}
+              {section === 'live' && activeAccount && (
+                <LiveTvView
+                  account={activeAccount}
+                  useDevProxy={playerSettings.useDevProxy}
+                  categories={catalog.liveCategories}
+                  channels={catalog.liveChannels}
+                  favoriteKeys={favoriteKeys}
+                  onPlayChannel={handlePlayLive}
+                  onToggleFavorite={(ch) =>
+                    handleToggleFavoriteItem({
+                      key: `live:${ch.id}`,
+                      kind: 'live',
+                      id: ch.id,
+                      title: ch.name,
+                      poster: ch.streamIcon,
+                      categoryId: ch.categoryId,
+                      addedAt: Date.now(),
+                      live: ch,
+                    })
+                  }
+                />
+              )}
 
-                {section === 'live' && activeAccount && (
-                  <LiveTvView
-                    account={activeAccount}
-                    useDevProxy={playerSettings.useDevProxy}
-                    categories={catalog.liveCategories}
-                    channels={catalog.liveChannels}
-                    favoriteKeys={favoriteKeys}
-                    onPlayChannel={handlePlayLive}
-                    onToggleFavorite={(ch) =>
-                      handleToggleFavoriteItem({
-                        key: `live:${ch.id}`,
-                        kind: 'live',
-                        id: ch.id,
-                        title: ch.name,
-                        poster: ch.streamIcon,
-                        categoryId: ch.categoryId,
-                        addedAt: Date.now(),
-                        live: ch,
-                      })
-                    }
-                  />
-                )}
+              {section === 'movies' && (
+                <MediaGridView
+                  mode="movies"
+                  categories={catalog.vodCategories}
+                  movies={catalog.vodMovies}
+                  onSelectMovie={setDetailMovie}
+                />
+              )}
 
-                {section === 'movies' && (
-                  <MediaGridView
-                    mode="movies"
-                    categories={catalog.vodCategories}
-                    movies={catalog.vodMovies}
-                    onSelectMovie={setDetailMovie}
-                  />
-                )}
+              {section === 'series' && (
+                <MediaGridView
+                  mode="series"
+                  categories={catalog.seriesCategories}
+                  series={catalog.seriesList}
+                  onSelectSeries={openSeries}
+                />
+              )}
 
-                {section === 'series' && (
-                  <MediaGridView
-                    mode="series"
-                    categories={catalog.seriesCategories}
-                    series={catalog.seriesList}
-                    onSelectSeries={setDetailSeries}
-                  />
-                )}
+              {section === 'favorites' && (
+                <FavoritesView
+                  continueWatching={continueWatching}
+                  favorites={favorites}
+                  watchHistory={watchHistory}
+                  onPlayItem={startPlaying}
+                  onPlayLive={(ch) => handlePlayLive(ch)}
+                  onOpenMovie={setDetailMovie}
+                  onOpenSeries={openSeries}
+                  onRemoveContinue={(key) => {
+                    if (!activeAccount) return;
+                    setContinueWatching(removeContinueWatching(activeAccount.id, key));
+                    setProgressMap(loadAllProgressMap(activeAccount.id));
+                  }}
+                />
+              )}
 
-                {section === 'favorites' && (
-                  <FavoritesView
-                    continueWatching={continueWatching}
-                    favorites={favorites}
-                    watchHistory={watchHistory}
-                    onPlayItem={startPlaying}
-                    onPlayLive={(ch) => handlePlayLive(ch)}
-                    onOpenMovie={setDetailMovie}
-                    onOpenSeries={setDetailSeries}
-                    onRemoveContinue={(key) => {
-                      if (!activeAccount) return;
-                      setContinueWatching(removeContinueWatching(activeAccount.id, key));
-                      setProgressMap(loadAllProgressMap(activeAccount.id));
-                    }}
-                  />
-                )}
+              {section === 'search' && (
+                <SearchView
+                  catalog={catalog}
+                  onPlayLive={(ch) => handlePlayLive(ch)}
+                  onOpenMovie={setDetailMovie}
+                  onOpenSeries={openSeries}
+                />
+              )}
 
-                {section === 'search' && (
-                  <SearchView
-                    catalog={catalog}
-                    onPlayLive={(ch) => handlePlayLive(ch)}
-                    onOpenMovie={setDetailMovie}
-                    onOpenSeries={setDetailSeries}
-                  />
-                )}
+              {section === 'accounts' && (
+                <AccountsView
+                  accounts={accounts}
+                  activeAccountId={activeAccountId}
+                  authInfo={catalog.authInfo}
+                  sourceMode={catalog.sourceMode}
+                  playerSettings={playerSettings}
+                  subtitleStyle={subtitleStyle}
+                  onSelectAccount={handleSelectAccount}
+                  onAddAccount={handleAddAccount}
+                  onDeleteAccount={handleDeleteAccount}
+                  onRefreshCatalog={() => setReloadTick((t) => t + 1)}
+                  onUpdatePlayerSettings={handleUpdatePlayerSettings}
+                  onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
 
-                {section === 'accounts' && (
-                  <AccountsView
-                    accounts={accounts}
-                    activeAccountId={activeAccountId}
-                    authInfo={catalog.authInfo}
-                    sourceMode={catalog.sourceMode}
-                    playerSettings={playerSettings}
-                    subtitleStyle={subtitleStyle}
-                    onSelectAccount={handleSelectAccount}
-                    onAddAccount={handleAddAccount}
-                    onDeleteAccount={handleDeleteAccount}
-                    onRefreshCatalog={() => setReloadTick((t) => t + 1)}
-                    onUpdatePlayerSettings={handleUpdatePlayerSettings}
-                    onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
-                  />
-                )}
-              </>
-            )}
-          </main>
-        </div>
-      )}
+      {exitDialogOpen && <ExitDialog onCancel={() => setExitDialogOpen(false)} />}
 
       {/* Detail Modal */}
       {(detailMovie || detailSeries) && !activePlayerItem && activeAccount && (

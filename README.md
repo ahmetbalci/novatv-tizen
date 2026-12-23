@@ -19,6 +19,12 @@ npm run dev
 
 Tarayıcıdan `http://localhost:5173` adresini aç.
 
+Film ve dizi dosyalarındaki sesleri ve altyazıları bilgisayarda seçebilmek için FFmpeg gerekir (TV için gerekmez):
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
 ## Samsung TV'ye (.wgt) Yükleme
 
 Detaylı kurulum adımları için [TIZEN_KURULUM.md](./TIZEN_KURULUM.md) dosyasına bakabilirsin.
