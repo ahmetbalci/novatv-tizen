@@ -76,11 +76,11 @@ interface RawXtreamSeries {
 }
 
 async function fetchJson<T>(url: string, useDevProxy: boolean, timeoutMs = 25000): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), timeoutMs);
   try {
     const res = await fetch(resolveNetworkUrl(url, useDevProxy), {
-      signal: controller.signal,
+      signal: controller ? controller.signal : undefined,
       cache: 'no-store',
     });
     if (!res.ok) {
@@ -93,11 +93,11 @@ async function fetchJson<T>(url: string, useDevProxy: boolean, timeoutMs = 25000
 }
 
 async function fetchText(url: string, useDevProxy: boolean, timeoutMs = 45000): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), timeoutMs);
   try {
     const res = await fetch(resolveNetworkUrl(url, useDevProxy), {
-      signal: controller.signal,
+      signal: controller ? controller.signal : undefined,
       cache: 'no-store',
     });
     if (!res.ok) {

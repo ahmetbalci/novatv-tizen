@@ -209,21 +209,33 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const totalCount = mode === 'movies' ? filteredMovies.length : filteredSeries.length;
 
   // Seamless auto-loading as user scrolls (NO "Daha Fazla Yükle" button ever!)
+  // Includes scroll fallback for legacy Tizen 3.0 (Chromium 47) without IntersectionObserver
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!sentinel || renderLimit >= totalCount) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setRenderLimit((prev) => Math.min(totalCount, prev + BATCH_SIZE));
-        }
-      },
-      { rootMargin: '1400px 0px' }
-    );
+    if (typeof IntersectionObserver !== 'undefined') {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setRenderLimit((prev) => Math.min(totalCount, prev + BATCH_SIZE));
+          }
+        },
+        { rootMargin: '1400px 0px' }
+      );
+      observer.observe(sentinel);
+      return () => observer.disconnect();
+    }
 
-    observer.observe(sentinel);
-    return () => observer.disconnect();
+    const scrollHost = sentinel.closest('.main-content') || window;
+    const onScroll = () => {
+      const rect = sentinel.getBoundingClientRect();
+      if (rect.top < window.innerHeight + 1200) {
+        setRenderLimit((prev) => Math.min(totalCount, prev + BATCH_SIZE));
+      }
+    };
+    scrollHost.addEventListener('scroll', onScroll, { passive: true });
+    return () => scrollHost.removeEventListener('scroll', onScroll);
   }, [renderLimit, totalCount]);
 
   const handleCardFocus = (index: number) => {

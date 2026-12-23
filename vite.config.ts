@@ -1,5 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import * as babel from '@babel/core';
+import postcssCssVariables from 'postcss-css-variables';
 import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
@@ -265,11 +267,54 @@ function iptvDevProxyPlugin(): Plugin {
   };
 }
 
+/**
+ * Transpiles the final single-file IIFE production bundle down to Chromium 47 (Samsung Tizen 3.0,
+ * e.g. 2017 49MU8000) while keeping PC dev server instant and Tizen 8.0 (S90D) unaffected.
+ */
+function tizenLegacyTranspilePlugin(): Plugin {
+  return {
+    name: 'tizen-legacy-transpile',
+    apply: 'build',
+    enforce: 'post',
+    async generateBundle(_, bundle) {
+      for (const fileName of Object.keys(bundle)) {
+        const chunk = bundle[fileName];
+        if (chunk.type !== 'chunk' || !fileName.endsWith('.js')) continue;
+        const result = await babel.transformAsync(chunk.code, {
+          filename: fileName,
+          babelrc: false,
+          configFile: false,
+          compact: true,
+          comments: false,
+          sourceType: 'script',
+          presets: [
+            [
+              '@babel/preset-env',
+              {
+                targets: { chrome: '47' },
+                modules: false,
+              },
+            ],
+          ],
+        });
+        if (result?.code) {
+          chunk.code = result.code;
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig({
   base: './',
-  plugins: [react(), iptvDevProxyPlugin()],
+  plugins: [react(), iptvDevProxyPlugin(), tizenLegacyTranspilePlugin()],
+  css: {
+    postcss: {
+      plugins: [postcssCssVariables({ preserve: true })],
+    },
+  },
   build: {
-    target: 'es2020',
+    target: 'es2015',
     outDir: 'dist',
     assetsDir: 'assets',
     sourcemap: false,

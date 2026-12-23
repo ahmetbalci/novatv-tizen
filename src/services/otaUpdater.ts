@@ -46,12 +46,12 @@ export interface OtaCheckResult {
 
 export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
   const current = getActiveOtaState();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), 8000);
   try {
     const res = await fetch(`${OTA_MANIFEST_URL}?t=${Date.now()}`, {
       cache: 'no-store',
-      signal: controller.signal,
+      signal: controller ? controller.signal : undefined,
     });
     if (!res.ok) {
       return {

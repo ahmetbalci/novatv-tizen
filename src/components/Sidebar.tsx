@@ -37,7 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ active, accountName, onSelect 
         <div className="brand-mark">N</div>
         <div className="brand-text">
           <span className="brand-title">NovaTV</span>
-          <span className="brand-sub">S90D OLED Edition</span>
+          <span className="brand-sub">Cinema 4K</span>
         </div>
       </div>
 
