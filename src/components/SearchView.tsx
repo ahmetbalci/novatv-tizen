@@ -1,11 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Clapperboard, Film, Search, Tv } from 'lucide-react';
 import type { CatalogBundle, LiveChannel, SeriesItem, VodMovie } from '../types/iptv';
-import { foldText, nameMatches } from '../services/search';
+import { searchCatalog } from '../services/search';
+import type { SearchKind } from '../remote/protocol';
 import { SmartImage } from './SmartImage';
+
+const KINDS: [SearchKind, string][] = [
+  ['all', 'Tümü'],
+  ['movie', 'Film'],
+  ['series', 'Dizi'],
+  ['live', 'Canlı TV'],
+];
 
 interface SearchViewProps {
   catalog: CatalogBundle;
+  /** Search typed on the phone */
+  remoteSearch?: { q: string; kind: SearchKind } | null;
   onPlayLive: (ch: LiveChannel) => void;
   onOpenMovie: (m: VodMovie) => void;
   onOpenSeries: (s: SeriesItem) => void;
@@ -13,21 +23,21 @@ interface SearchViewProps {
 
 export const SearchView: React.FC<SearchViewProps> = ({
   catalog,
+  remoteSearch,
   onPlayLive,
   onOpenMovie,
   onOpenSeries,
 }) => {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(remoteSearch?.q || '');
+  const [kind, setKind] = useState<SearchKind>(remoteSearch?.kind || 'all');
 
-  const results = useMemo(() => {
-    const q = foldText(query.trim());
-    if (q.length < 2) return { live: [], movies: [], series: [] };
-    return {
-      live: catalog.liveChannels.filter((c) => nameMatches(c, q)).slice(0, 18),
-      movies: catalog.vodMovies.filter((m) => nameMatches(m, q)).slice(0, 24),
-      series: catalog.seriesList.filter((s) => nameMatches(s, q)).slice(0, 24),
-    };
-  }, [catalog, query]);
+  useEffect(() => {
+    if (!remoteSearch) return;
+    setQuery(remoteSearch.q);
+    setKind(remoteSearch.kind);
+  }, [remoteSearch]);
+
+  const results = useMemo(() => searchCatalog(catalog, query, kind), [catalog, query, kind]);
 
   const total = results.live.length + results.movies.length + results.series.length;
 
@@ -47,8 +57,23 @@ export const SearchView: React.FC<SearchViewProps> = ({
         placeholder="Canlı kanal, film veya dizi adı yaz..."
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        autoFocus
+        // Focusing opens the TV's own keyboard, which would cover results searched from the phone
+        autoFocus={!remoteSearch}
       />
+
+      <div className="chip-row">
+        {KINDS.map(([value, text]) => (
+          <button
+            key={value}
+            type="button"
+            data-focusable="true"
+            className={`chip-btn ${kind === value ? 'active' : ''}`}
+            onClick={() => setKind(value)}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
 
       {query.trim().length < 2 ? (
         <div style={{ color: 'var(--text-secondary)', fontSize: 16 }}>

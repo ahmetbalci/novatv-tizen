@@ -26,6 +26,7 @@ import type {
   StreamStats,
 } from '../player/types';
 import { isTizenRuntime } from '../services/urlParser';
+import { remoteClient } from '../remote/remoteClient';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
 
 interface VideoPlayerOverlayProps {
@@ -133,6 +134,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     setErrorMsg('');
     setPlaybackState('loading');
     setSubtitleCue('');
+    setAudioTracks([]);
+    setSubtitleTracks([]);
     setShowNextBanner(false);
     lastSavedSecRef.current = 0;
     // The overlay stays mounted between episodes: never carry the previous position over
@@ -238,6 +241,61 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     engineRef.current?.setAspectRatio(next);
     revealOsd();
   }, [aspectRatio, revealOsd, useAvPlay]);
+
+  const retry = () => {
+    setErrorMsg('');
+    void engineRef.current?.load({
+      url: item.url,
+      fallbackUrl: item.fallbackUrl,
+      isLive: item.kind === 'live',
+      startPositionSec: currentSec,
+      lowLatencyLive: playerSettings.lowLatencyLive,
+      aspectRatio,
+      preferredAudioLang: playerSettings.preferredAudioLang,
+      preferredSubtitleLang: playerSettings.preferredSubtitleLang,
+      useDevProxy: playerSettings.useDevProxy,
+    });
+  };
+
+  // Phone remote: show what is playing there and carry out its buttons
+  useEffect(() => {
+    const tracks = (list: MediaTrack[]) =>
+      list.map(({ index, label, active }) => ({ index, label, active }));
+    remoteClient.setPlaying({
+      key: item.key,
+      kind: item.kind,
+      title: item.title,
+      subtitle: item.subtitle || '',
+      poster: item.poster || '',
+      status: playbackState,
+      position: Math.floor(currentSec),
+      duration: item.kind === 'live' ? 0 : Math.floor(durationSec),
+      audio: tracks(audioTracks),
+      subtitles: tracks(subtitleTracks),
+      hasNext: Boolean(item.nextEpisode),
+      error: errorMsg,
+    });
+  }, [item, playbackState, currentSec, durationSec, audioTracks, subtitleTracks, errorMsg]);
+  useEffect(() => () => remoteClient.setPlaying(null), []);
+
+  useEffect(() => {
+    remoteClient.onPlayerCommand = (command) => {
+      const engine = engineRef.current;
+      const seekable = item.kind !== 'live';
+      if (command.op === 'toggle') engine?.togglePlayPause();
+      else if (command.op === 'retry') retry();
+      else if (command.op === 'seekBy' && seekable) engine?.seekBy(Number(command.value) || 0);
+      else if (command.op === 'seekTo' && seekable) engine?.seekTo(Number(command.value) || 0);
+      else if (command.op === 'audio') engine?.selectAudioTrack(command.value);
+      else if (command.op === 'subtitle') engine?.selectSubtitleTrack(command.value);
+      else if (command.op === 'channel') zapChannel(command.value);
+      else if (command.op === 'next' && item.nextEpisode) onPlayNextEpisode?.(item.nextEpisode);
+      revealOsd();
+    };
+    return () => {
+      remoteClient.onPlayerCommand = null;
+    };
+  });
 
   // Dedicated TV Remote + Keyboard handling inside Player
   useEffect(() => {
@@ -471,20 +529,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               type="button"
               data-focusable="true"
               className="btn btn-accent"
-              onClick={() => {
-                setErrorMsg('');
-                void engineRef.current?.load({
-                  url: item.url,
-                  fallbackUrl: item.fallbackUrl,
-                  isLive: item.kind === 'live',
-                  startPositionSec: currentSec,
-                  lowLatencyLive: playerSettings.lowLatencyLive,
-                  aspectRatio,
-                  preferredAudioLang: playerSettings.preferredAudioLang,
-                  preferredSubtitleLang: playerSettings.preferredSubtitleLang,
-                  useDevProxy: playerSettings.useDevProxy,
-                });
-              }}
+              onClick={retry}
             >
               Tekrar Dene
             </button>

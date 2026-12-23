@@ -8,6 +8,7 @@ import type {
   NavSection,
   PlayableItem,
   PlayerSettings,
+  SeriesDetail,
   SeriesItem,
   SubtitleStyle,
   VodMovie,
@@ -32,7 +33,10 @@ import {
   toggleFavorite,
 } from './services/storage';
 import { buildLiveStreamUrls, fetchSeriesDetail, loadCatalogForAccount } from './services/xtreamApi';
-import { buildEpisodePlayable, episodeKey } from './services/episodes';
+import { buildEpisodePlayable, buildMoviePlayable, episodeKey } from './services/episodes';
+import { searchCatalog } from './services/search';
+import { remoteClient } from './remote/remoteClient';
+import type { AppCommand, RemoteResult, SearchKind } from './remote/protocol';
 import { isTizenRuntime } from './services/urlParser';
 import { useGlobalSpatialNavigation } from './hooks/useRemoteControl';
 import { Sidebar } from './components/Sidebar';
@@ -79,6 +83,9 @@ export const App: React.FC = () => {
   const [detailSeries, setDetailSeries] = useState<SeriesItem | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<PlayableItem | null>(null);
   const [activeLiveList, setActiveLiveList] = useState<LiveChannel[]>([]);
+
+  const [remoteSearch, setRemoteSearch] = useState<{ q: string; kind: SearchKind } | null>(null);
+  const remoteSeriesRef = useRef<SeriesDetail | null>(null);
 
   const [exitDialogOpen, setExitDialogOpen] = useState(false);
   const lastShellFocusRef = useRef<HTMLElement | null>(null);
@@ -238,6 +245,116 @@ export const App: React.FC = () => {
     [activeAccount, playerSettings.liveFormat, catalog.liveChannels, startPlaying]
   );
 
+  const searchFromPhone = (q: string, kind: SearchKind) => {
+    const found = searchCatalog(catalog, q, kind);
+    const items: RemoteResult[] = [
+      ...found.movies.map((m) => ({
+        id: m.id,
+        kind: 'movie' as const,
+        name: m.name,
+        sub: [m.year, m.categoryName].filter(Boolean).join(' • '),
+        poster: m.streamIcon || '',
+      })),
+      ...found.series.map((s) => ({
+        id: s.id,
+        kind: 'series' as const,
+        name: s.name,
+        sub: [s.releaseDate?.slice(0, 4), s.categoryName].filter(Boolean).join(' • '),
+        poster: s.cover || '',
+      })),
+      ...found.live.map((c) => ({
+        id: c.id,
+        kind: 'live' as const,
+        name: c.name,
+        sub: c.categoryName || '',
+        poster: c.streamIcon || '',
+      })),
+    ];
+    remoteClient.send({ t: 'results', q, kind, items });
+    // A running film is not interrupted by searching for the next one
+    if (activePlayerItem || q.trim().length < 2) return;
+    setDetailMovie(null);
+    setDetailSeries(null);
+    setExitDialogOpen(false);
+    setRemoteSearch({ q, kind });
+    setSection('search');
+  };
+
+  const openSeriesFromPhone = (series: SeriesItem) => {
+    if (!activeAccount) return;
+    if (!activePlayerItem) {
+      setDetailMovie(null);
+      setDetailSeries(series);
+    }
+    fetchSeriesDetail(activeAccount, series, playerSettings.useDevProxy)
+      .then((detail) => {
+        remoteSeriesRef.current = detail;
+        remoteClient.send({
+          t: 'episodes',
+          seriesId: series.id,
+          name: series.name,
+          seasons: detail.seasons.map((n) => ({
+            n,
+            episodes: (detail.episodes[n] || []).map((ep) => {
+              const key = episodeKey(detail.info.id, ep);
+              const progress = progressMap[key];
+              const watched = progress?.completed
+                ? 1
+                : progress?.duration
+                  ? progress.position / progress.duration
+                  : 0;
+              return { key, n: ep.episodeNum, title: ep.title, watched };
+            }),
+          })),
+        });
+      })
+      .catch(() => {
+        remoteClient.send({
+          t: 'episodes',
+          seriesId: series.id,
+          name: series.name,
+          seasons: [],
+          error: 'Bölümler sunucudan alınamadı.',
+        });
+      });
+  };
+
+  const handlePhoneCommand = (command: AppCommand) => {
+    if (!activeAccount) return;
+    if (command.t === 'search') {
+      searchFromPhone(String(command.q), command.kind);
+    } else if (command.t === 'stop') {
+      setActivePlayerItem(null);
+    } else if (command.t === 'episode') {
+      const detail = remoteSeriesRef.current;
+      const episode = detail?.seasons
+        .flatMap((season) => detail.episodes[season] || [])
+        .find((ep) => episodeKey(detail.info.id, ep) === command.key);
+      if (detail && episode) {
+        startPlaying(buildEpisodePlayable(activeAccount, detail, episode, progressMap));
+      }
+    } else if (command.kind === 'live') {
+      const channel = catalog.liveChannels.find((c) => c.id === command.id);
+      if (channel) handlePlayLive(channel);
+    } else if (command.kind === 'movie') {
+      const movie = catalog.vodMovies.find((m) => m.id === command.id);
+      if (movie) {
+        startPlaying(buildMoviePlayable(activeAccount, movie, progressMap[`movie:${movie.id}`]));
+      }
+    } else {
+      const series = catalog.seriesList.find((s) => s.id === command.id);
+      if (series) openSeriesFromPhone(series);
+    }
+  };
+  // Always the latest closure, so commands see the current catalog and player
+  useEffect(() => {
+    remoteClient.onCommand = handlePhoneCommand;
+  });
+  useEffect(() => remoteClient.start(), []);
+  useEffect(() => {
+    remoteClient.setReady(!loadingCatalog && !catalogError);
+  }, [loadingCatalog, catalogError]);
+
   const handleProgressSave = useCallback(
     (item: PlayableItem, position: number, duration: number) => {
       if (!activeAccount) return;
@@ -342,7 +459,10 @@ export const App: React.FC = () => {
         <Sidebar
           active={section}
           accountName={activeAccount?.name || 'NovaTV'}
-          onSelect={setSection}
+          onSelect={(next) => {
+            setRemoteSearch(null);
+            setSection(next);
+          }}
         />
 
         <main className="main-content">
@@ -513,6 +633,7 @@ export const App: React.FC = () => {
               {section === 'search' && (
                 <SearchView
                   catalog={catalog}
+                  remoteSearch={remoteSearch}
                   onPlayLive={(ch) => handlePlayLive(ch)}
                   onOpenMovie={setDetailMovie}
                   onOpenSeries={openSeries}

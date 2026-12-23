@@ -3,12 +3,31 @@ import type {
   PlayableItem,
   SeriesDetail,
   SeriesEpisode,
+  VodMovie,
   WatchProgress,
 } from '../types/iptv';
-import { buildSeriesEpisodeStreamUrl } from './xtreamApi';
+import { buildSeriesEpisodeStreamUrl, buildVodStreamUrl } from './xtreamApi';
 
 export function episodeKey(seriesId: string, ep: SeriesEpisode): string {
   return `series:${seriesId}:s${ep.seasonNum}e${ep.episodeNum}`;
+}
+
+export function buildMoviePlayable(
+  account: IptvAccount,
+  movie: VodMovie,
+  progress?: WatchProgress
+): PlayableItem {
+  return {
+    key: `movie:${movie.id}`,
+    id: movie.id,
+    kind: 'movie',
+    title: movie.name,
+    subtitle: [movie.year, movie.genre].filter(Boolean).join(' • '),
+    poster: movie.streamIcon,
+    backdrop: movie.backdrop || movie.streamIcon,
+    url: buildVodStreamUrl(account, movie),
+    resumePosition: progress && !progress.completed ? progress.position : 0,
+  };
 }
 
 /** Links every following episode, continuing into later seasons, so the next-episode card keeps appearing. */

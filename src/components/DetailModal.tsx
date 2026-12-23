@@ -10,11 +10,10 @@ import type {
   WatchProgress,
 } from '../types/iptv';
 import {
-  buildVodStreamUrl,
   fetchSeriesDetail,
   fetchVodDetail,
 } from '../services/xtreamApi';
-import { buildEpisodePlayable, episodeKey } from '../services/episodes';
+import { buildEpisodePlayable, buildMoviePlayable, episodeKey } from '../services/episodes';
 import { backgroundImage } from './imageUrl';
 import { SmartImage } from './SmartImage';
 
@@ -114,17 +113,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const handlePlayMovie = (fromStart: boolean) => {
     if (!movieInfo) return;
-    onPlay({
-      key: `movie:${movieInfo.id}`,
-      id: movieInfo.id,
-      kind: 'movie',
-      title: movieInfo.name,
-      subtitle: [movieInfo.year, movieInfo.genre].filter(Boolean).join(' • '),
-      poster: movieInfo.streamIcon,
-      backdrop: movieInfo.backdrop || movieInfo.streamIcon,
-      url: buildVodStreamUrl(account, movieInfo),
-      resumePosition: !fromStart && movieProgress && !movieProgress.completed ? movieProgress.position : 0,
-    });
+    onPlay(buildMoviePlayable(account, movieInfo, fromStart ? undefined : movieProgress));
   };
 
   const seasonEpisodes = seriesDetail?.episodes[selectedSeason] || [];

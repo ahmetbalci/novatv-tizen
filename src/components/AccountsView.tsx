@@ -9,6 +9,8 @@ import type {
 import { isPlaceholderAccount } from '../config/accounts.local';
 import { isTizenRuntime, normalizeServerUrl, parseIptvInput } from '../services/urlParser';
 
+import { RemotePanel } from './RemotePanel';
+
 interface AccountsViewProps {
   accounts: IptvAccount[];
   activeAccountId: string;
@@ -467,6 +469,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             </div>
           )}
         </div>
+
+        <RemotePanel />
 
         {/* Subtitle Styling */}
         <div className="card-box">
