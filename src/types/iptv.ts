@@ -51,6 +51,7 @@ export interface VodMovie {
   containerExtension: string;
   rating?: string;
   ratingNum?: number;
+  releaseDate?: string;
   year?: string;
   plot?: string;
   cast?: string;

@@ -51,6 +51,7 @@ interface RawXtreamVod {
   year?: string | number;
   releaseDate?: string;
   release_date?: string;
+  releasedate?: string;
   category_id?: string | number;
   container_extension?: string;
 }
@@ -210,8 +211,26 @@ function parseRatingNum(rating?: string | number, rating5?: number): { str?: str
 
 function extractYearFromText(text?: string): string | undefined {
   if (!text) return undefined;
-  const m = text.match(/\b(19\d\d|20\d\d)\b/);
-  return m ? m[1] : undefined;
+  const maxValidYear = new Date().getFullYear() + 1;
+  // 1) Prefer explicit year in parentheses or brackets, e.g. "1917 (2019)" -> "2019"
+  const parenMatches = Array.from(text.matchAll(/[(\[]\s*(19\d\d|20\d\d)\s*[)\]]/g));
+  for (let i = parenMatches.length - 1; i >= 0; i--) {
+    const y = Number(parenMatches[i][1]);
+    if (y >= 1900 && y <= maxValidYear) return String(y);
+  }
+  // 2) ISO date at start e.g. "2026-05-14"
+  const isoMatch = text.match(/^(19\d\d|20\d\d)(?:[-/.]\d{1,2})?/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    if (y >= 1900 && y <= maxValidYear) return String(y);
+  }
+  // 3) Fallback: last standalone valid year in text
+  const allMatches = Array.from(text.matchAll(/\b(19\d\d|20\d\d)\b/g));
+  for (let i = allMatches.length - 1; i >= 0; i--) {
+    const y = Number(allMatches[i][1]);
+    if (y >= 1900 && y <= maxValidYear) return String(y);
+  }
+  return undefined;
 }
 
 export async function loadCatalogForAccount(
@@ -296,9 +315,10 @@ export async function loadCatalogForAccount(
       const vodMovies: VodMovie[] = Array.isArray(vodRaw)
         ? vodRaw.map((m, idx) => {
             const name = m.name || `Film ${idx + 1}`;
+            const rel = m.releaseDate || m.release_date || m.releasedate;
             const year =
               extractYearFromText(String(m.year || '')) ||
-              extractYearFromText(m.releaseDate || m.release_date) ||
+              extractYearFromText(rel) ||
               extractYearFromText(name);
             const ratingParsed = parseRatingNum(m.rating, m.rating_5based);
             const backdrop = extractBackdrop(m.backdrop_path, account.serverUrl);
@@ -319,6 +339,7 @@ export async function loadCatalogForAccount(
               containerExtension: m.container_extension || 'mp4',
               rating: ratingParsed.str,
               ratingNum: ratingParsed.num,
+              releaseDate: rel,
               year,
               added: m.added !== undefined ? String(m.added) : undefined,
               addedTimestamp: parseTimestamp(m.added),

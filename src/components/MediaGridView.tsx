@@ -16,9 +16,9 @@ interface MediaGridViewProps {
 }
 
 type SortKey =
-  | 'date_desc'
-  | 'date_asc'
-  | 'year_desc'
+  | 'release_desc'
+  | 'added_desc'
+  | 'release_asc'
   | 'rating_desc'
   | 'name_asc'
   | 'name_desc'
@@ -29,9 +29,9 @@ type QuickFilter = 'all' | 'recent' | 'high_rating' | 'uhd';
 const BATCH_SIZE = 64;
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
-  { value: 'date_desc', label: 'Tarihe Göre (En Yeni)' },
-  { value: 'date_asc', label: 'Tarihe Göre (En Eski)' },
-  { value: 'year_desc', label: 'Yayın Yılı (Yeniden Eskiye)' },
+  { value: 'release_desc', label: 'Tarihe Göre (En Yeni)' },
+  { value: 'added_desc', label: 'Son Eklenenler (IPTV)' },
+  { value: 'release_asc', label: 'Tarihe Göre (En Eski)' },
   { value: 'rating_desc', label: 'IMDB Puanı (En Yüksek)' },
   { value: 'name_asc', label: 'İsme Göre (A → Z)' },
   { value: 'name_desc', label: 'İsme Göre (Z → A)' },
@@ -46,12 +46,40 @@ const QUICK_FILTERS: Array<{ value: QuickFilter; label: string }> = [
 ];
 
 function getItemYear(item: VodMovie | SeriesItem): number {
-  const yStr =
-    item.year ||
-    ('releaseDate' in item ? item.releaseDate?.slice(0, 4) : undefined) ||
-    item.name.match(/\b(19\d\d|20\d\d)\b/)?.[1];
-  const n = Number(yStr);
-  return Number.isFinite(n) && n > 1900 ? n : 0;
+  const maxValidYear = new Date().getFullYear() + 1;
+  const direct = Number(item.year || item.releaseDate?.slice(0, 4));
+  if (Number.isFinite(direct) && direct >= 1900 && direct <= maxValidYear) {
+    return direct;
+  }
+  const parenMatches = Array.from(item.name.matchAll(/[(\[]\s*(19\d\d|20\d\d)\s*[)\]]/g));
+  for (let i = parenMatches.length - 1; i >= 0; i--) {
+    const y = Number(parenMatches[i][1]);
+    if (y >= 1900 && y <= maxValidYear) return y;
+  }
+  const anyMatches = Array.from(item.name.matchAll(/\b(19\d\d|20\d\d)\b/g));
+  for (let i = anyMatches.length - 1; i >= 0; i--) {
+    const y = Number(anyMatches[i][1]);
+    if (y >= 1900 && y <= maxValidYear) return y;
+  }
+  return 0;
+}
+
+/**
+ * Computes a sortable release timestamp (ms) using full YYYY-MM-DD when available,
+ * otherwise falling back cleanly to the release year (YYYY-01-01) so 2026 ALWAYS
+ * ranks above 2025, 2024, 2022, etc.
+ */
+function getItemReleaseTime(item: VodMovie | SeriesItem): number {
+  const rel = item.releaseDate?.trim();
+  if (rel && /^\d{4}-\d{2}-\d{2}/.test(rel)) {
+    const parsed = Date.parse(rel.slice(0, 10));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const year = getItemYear(item);
+  if (year > 0) {
+    return Date.UTC(year, 0, 1);
+  }
+  return 0;
 }
 
 function getItemRating(item: VodMovie | SeriesItem): number {
@@ -60,7 +88,7 @@ function getItemRating(item: VodMovie | SeriesItem): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function getItemDateScore(item: VodMovie | SeriesItem): number {
+function getItemAddedTime(item: VodMovie | SeriesItem): number {
   if (item.addedTimestamp && item.addedTimestamp > 0) return item.addedTimestamp;
   if ('added' in item && item.added) {
     const n = Number(item.added);
@@ -70,7 +98,7 @@ function getItemDateScore(item: VodMovie | SeriesItem): number {
     const n = Number(item.lastModified);
     if (Number.isFinite(n) && n > 0) return n;
   }
-  return getItemYear(item) * 10000;
+  return 0;
 }
 
 function matchesQuickFilter(item: VodMovie | SeriesItem, filter: QuickFilter): boolean {
@@ -89,21 +117,31 @@ function sortItems<T extends VodMovie | SeriesItem>(list: T[], sortBy: SortKey):
   const copy = [...list];
   copy.sort((a, b) => {
     switch (sortBy) {
-      case 'date_desc': {
-        const diff = getItemDateScore(b) - getItemDateScore(a);
-        return diff !== 0 ? diff : getItemYear(b) - getItemYear(a);
+      case 'release_desc': {
+        // Strictly newest release year/date first; tie-break by newest IPTV added timestamp
+        const yearDiff = getItemYear(b) - getItemYear(a);
+        if (yearDiff !== 0) return yearDiff;
+        const relDiff = getItemReleaseTime(b) - getItemReleaseTime(a);
+        if (relDiff !== 0) return relDiff;
+        return getItemAddedTime(b) - getItemAddedTime(a);
       }
-      case 'date_asc': {
-        const da = getItemDateScore(a) || Number.MAX_SAFE_INTEGER;
-        const db = getItemDateScore(b) || Number.MAX_SAFE_INTEGER;
-        return da - db;
+      case 'added_desc': {
+        const addedDiff = getItemAddedTime(b) - getItemAddedTime(a);
+        if (addedDiff !== 0) return addedDiff;
+        return getItemReleaseTime(b) - getItemReleaseTime(a);
       }
-      case 'year_desc': {
-        const diff = getItemYear(b) - getItemYear(a);
-        return diff !== 0 ? diff : getItemDateScore(b) - getItemDateScore(a);
+      case 'release_asc': {
+        const ya = getItemYear(a) || 9999;
+        const yb = getItemYear(b) || 9999;
+        if (ya !== yb) return ya - yb;
+        const ra = getItemReleaseTime(a) || Number.MAX_SAFE_INTEGER;
+        const rb = getItemReleaseTime(b) || Number.MAX_SAFE_INTEGER;
+        return ra - rb;
       }
-      case 'rating_desc':
-        return getItemRating(b) - getItemRating(a);
+      case 'rating_desc': {
+        const rDiff = getItemRating(b) - getItemRating(a);
+        return rDiff !== 0 ? rDiff : getItemYear(b) - getItemYear(a);
+      }
       case 'name_asc':
         return a.name.localeCompare(b.name, 'tr-TR');
       case 'name_desc':
@@ -127,7 +165,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
 }) => {
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
-  const [sortBy, setSortBy] = useState<SortKey>('date_desc');
+  const [sortBy, setSortBy] = useState<SortKey>('release_desc');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [renderLimit, setRenderLimit] = useState(BATCH_SIZE);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +173,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   useEffect(() => {
     setSelectedCat('ALL');
     setQuery('');
+    setSortBy('release_desc');
     setQuickFilter('all');
     setRenderLimit(BATCH_SIZE);
   }, [mode]);
