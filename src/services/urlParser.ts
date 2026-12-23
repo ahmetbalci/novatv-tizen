@@ -58,8 +58,8 @@ export function normalizeImageUrl(
     }
   }
 
-  // Speed up TMDB images dramatically by requesting appropriately sized thumbnails instead of 5MB originals
-  if (/image\.tmdb\.org\/t\/p\//i.test(trimmed)) {
+  // Speed up official TMDB images only (strictly anchored to image.tmdb.org host so mirror URLs are untouched)
+  if (/^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(trimmed)) {
     trimmed = trimmed.replace(/^http:\/\//i, 'https://');
     if (variant === 'poster') {
       trimmed = trimmed.replace(/\/t\/p\/(original|w1280|w780)\//i, '/t/p/w342/');

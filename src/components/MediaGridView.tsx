@@ -295,7 +295,12 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                     onClick={() => onSelectMovie?.(m)}
                   >
                     <div className="poster-thumb">
-                      <SmartImage src={m.streamIcon} alt={m.name} variant="poster" />
+                      <SmartImage
+                        src={m.streamIcon}
+                        secondarySrc={m.backdrop}
+                        alt={m.name}
+                        variant="poster"
+                      />
                       {m.rating && <span className="poster-rating">★ {m.rating}</span>}
                     </div>
                     <div className="poster-meta">
@@ -316,7 +321,12 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                     onClick={() => onSelectSeries?.(s)}
                   >
                     <div className="poster-thumb">
-                      <SmartImage src={s.cover} alt={s.name} variant="poster" />
+                      <SmartImage
+                        src={s.cover}
+                        secondarySrc={s.backdrop}
+                        alt={s.name}
+                        variant="poster"
+                      />
                       {s.rating && <span className="poster-rating">★ {s.rating}</span>}
                     </div>
                     <div className="poster-meta">

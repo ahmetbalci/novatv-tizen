@@ -13,25 +13,20 @@ interface CachedImage {
   expiresAt: number;
 }
 
-const IMAGE_CACHE_MAX = 500;
-const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
-const FAILED_URL_TTL_MS = 60 * 1000;
-const DEAD_HOST_COOLDOWN_MS = 45 * 1000;
+const IMAGE_CACHE_MAX = 600;
+const IMAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 
 /**
  * Local Dev Proxy Plugin for PC Browser Testing:
  * - Proxies /__iptv_proxy?url=<encoded> cleanly (Xtream API, M3U, HLS, TS, VOD, Images)
- * - Fast 4s timeout + in-memory LRU cache + dead-host circuit breaker for images so
- *   broken IPTV logo servers NEVER clog Chrome's 6-connection localhost pool.
+ * - Automatically retries 403 image responses with Referer: <origin>/ to bypass hotlink filters
+ * - In-memory LRU cache for fast repeated poster/logo renders without blocking slow hosts
  */
 function iptvDevProxyPlugin(): Plugin {
   const imageCache = new Map<string, CachedImage>();
-  const failedImageUrls = new Map<string, number>();
-  const hostTimeouts = new Map<string, { count: number; blockedUntil: number }>();
-  let loggedFailures = 0;
 
   function cacheImage(url: string, contentType: string, body: Buffer) {
-    if (body.length === 0 || body.length > 350 * 1024) return;
+    if (body.length === 0 || body.length > 600 * 1024) return;
     if (imageCache.size >= IMAGE_CACHE_MAX) {
       const oldestKey = imageCache.keys().next().value;
       if (oldestKey) imageCache.delete(oldestKey);
@@ -57,7 +52,6 @@ function iptvDevProxyPlugin(): Plugin {
           return;
         }
 
-        // Instant hit from in-memory image cache
         if (isImgHint) {
           const cached = imageCache.get(targetRaw);
           if (cached && cached.expiresAt > Date.now()) {
@@ -66,13 +60,6 @@ function iptvDevProxyPlugin(): Plugin {
             res.setHeader('Content-Type', cached.contentType);
             res.setHeader('Cache-Control', 'public, max-age=86400');
             res.end(cached.body);
-            return;
-          }
-          const failedUntil = failedImageUrls.get(targetRaw);
-          if (failedUntil && failedUntil > Date.now()) {
-            res.statusCode = 404;
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.end();
             return;
           }
         }
@@ -86,7 +73,11 @@ function iptvDevProxyPlugin(): Plugin {
           }
         });
 
-        const proxyRequest = (targetUrlStr: string, redirectsLeft: number) => {
+        const proxyRequest = (
+          targetUrlStr: string,
+          redirectsLeft: number,
+          withReferer: boolean
+        ) => {
           if (clientAborted) return;
 
           let targetUrl: URL;
@@ -104,17 +95,6 @@ function iptvDevProxyPlugin(): Plugin {
             return;
           }
 
-          const hostKey = targetUrl.host.toLowerCase();
-          if (isImgHint) {
-            const hostState = hostTimeouts.get(hostKey);
-            if (hostState && hostState.blockedUntil > Date.now()) {
-              res.statusCode = 504;
-              res.setHeader('Access-Control-Allow-Origin', '*');
-              res.end();
-              return;
-            }
-          }
-
           const isHttps = targetUrl.protocol === 'https:';
           const client = isHttps ? https : http;
           const headers: Record<string, string> = {
@@ -123,11 +103,16 @@ function iptvDevProxyPlugin(): Plugin {
             Accept: isImgHint ? 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' : '*/*',
           };
 
+          if (withReferer) {
+            headers.Referer = `${targetUrl.origin}/`;
+            headers.Origin = targetUrl.origin;
+          }
+
           if (req.headers.range) {
             headers.Range = String(req.headers.range);
           }
 
-          const timeoutMs = isImgHint ? 4000 : 18000;
+          const timeoutMs = isImgHint ? 12000 : 22000;
 
           const upstream = client.request(
             targetUrl,
@@ -152,7 +137,14 @@ function iptvDevProxyPlugin(): Plugin {
               ) {
                 const nextUrl = new URL(upRes.headers.location, targetUrl).toString();
                 upRes.resume();
-                proxyRequest(nextUrl, redirectsLeft - 1);
+                proxyRequest(nextUrl, redirectsLeft - 1, withReferer);
+                return;
+              }
+
+              // If hotlink protection returns 403/401 on an image, retry once with Referer header
+              if (isImgHint && (status === 403 || status === 401) && !withReferer) {
+                upRes.resume();
+                proxyRequest(targetUrlStr, redirectsLeft, true);
                 return;
               }
 
@@ -162,26 +154,15 @@ function iptvDevProxyPlugin(): Plugin {
                 (targetUrl.pathname.toLowerCase().endsWith('.m3u8') ||
                   contentType.includes('mpegurl') ||
                   contentType.includes('vnd.apple.mpegurl'));
-              const isImage =
-                isImgHint ||
-                contentType.startsWith('image/') ||
-                /\.(jpe?g|png|webp|gif|svg|avif)(\?|$)/i.test(targetUrl.pathname);
 
               res.setHeader('Access-Control-Allow-Origin', '*');
               res.setHeader('Access-Control-Allow-Headers', '*');
               res.setHeader('Access-Control-Expose-Headers', '*');
 
               if (isImgHint) {
-                // Reset host timeout counter on any prompt HTTP response
-                hostTimeouts.delete(hostKey);
                 if (status >= 400 || contentType.includes('text/html')) {
-                  failedImageUrls.set(targetRaw, Date.now() + FAILED_URL_TTL_MS);
-                  if (loggedFailures < 5) {
-                    loggedFailures++;
-                    console.warn(`[NovaTV Proxy] Image failed (${status}, ${contentType}): ${targetUrl.origin}${targetUrl.pathname}`);
-                  }
                   upRes.resume();
-                  res.statusCode = 404;
+                  res.statusCode = status >= 400 ? status : 404;
                   res.end();
                   return;
                 }
@@ -191,15 +172,16 @@ function iptvDevProxyPlugin(): Plugin {
                 upRes.on('end', () => {
                   if (clientAborted) return;
                   const body = Buffer.concat(chunks);
-                  if (body.length < 40) {
-                    failedImageUrls.set(targetRaw, Date.now() + FAILED_URL_TTL_MS);
+                  if (body.length === 0) {
                     res.statusCode = 404;
                     res.end();
                     return;
                   }
-                  cacheImage(targetRaw, contentType, body);
+                  const finalContentType =
+                    contentType === 'application/octet-stream' ? 'image/jpeg' : contentType;
+                  cacheImage(targetRaw, finalContentType, body);
                   res.statusCode = status;
-                  res.setHeader('Content-Type', contentType);
+                  res.setHeader('Content-Type', finalContentType);
                   res.setHeader('Content-Length', String(body.length));
                   res.setHeader('Cache-Control', 'public, max-age=86400');
                   res.end(body);
@@ -244,18 +226,13 @@ function iptvDevProxyPlugin(): Plugin {
                 'accept-ranges',
                 'etag',
                 'last-modified',
+                'cache-control',
               ];
               for (const key of passHeaders) {
                 const val = upRes.headers[key];
                 if (val !== undefined) {
                   res.setHeader(key, val);
                 }
-              }
-
-              if (isImage && status >= 200 && status < 300) {
-                res.setHeader('Cache-Control', 'public, max-age=86400');
-              } else if (upRes.headers['cache-control']) {
-                res.setHeader('Cache-Control', upRes.headers['cache-control']);
               }
 
               upRes.pipe(res);
@@ -265,27 +242,11 @@ function iptvDevProxyPlugin(): Plugin {
           activeUpstream = upstream;
 
           upstream.on('timeout', () => {
-            if (isImgHint) {
-              const cur = hostTimeouts.get(hostKey) || { count: 0, blockedUntil: 0 };
-              cur.count += 1;
-              if (cur.count >= 5) {
-                cur.blockedUntil = Date.now() + DEAD_HOST_COOLDOWN_MS;
-              }
-              hostTimeouts.set(hostKey, cur);
-              failedImageUrls.set(targetRaw, Date.now() + FAILED_URL_TTL_MS);
-            }
             upstream.destroy(new Error('Upstream timeout'));
           });
 
-          upstream.on('error', (err) => {
+          upstream.on('error', () => {
             if (clientAborted) return;
-            if (isImgHint) {
-              failedImageUrls.set(targetRaw, Date.now() + FAILED_URL_TTL_MS);
-              if (loggedFailures < 5) {
-                loggedFailures++;
-                console.warn(`[NovaTV Proxy] Image error (${err.message}): ${targetUrl.origin}${targetUrl.pathname}`);
-              }
-            }
             if (!res.headersSent) {
               res.statusCode = 502;
               res.setHeader('Access-Control-Allow-Origin', '*');
@@ -298,7 +259,7 @@ function iptvDevProxyPlugin(): Plugin {
           upstream.end();
         };
 
-        proxyRequest(targetRaw, 5);
+        proxyRequest(targetRaw, 6, false);
       });
     },
   };

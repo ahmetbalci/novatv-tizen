@@ -8,6 +8,7 @@ import type {
 } from '../types/iptv';
 import { isPlaceholderAccount } from '../config/accounts.local';
 import { isTizenRuntime, normalizeServerUrl, parseIptvInput } from '../services/urlParser';
+import { getImageDiagnostics } from './SmartImage';
 
 interface AccountsViewProps {
   accounts: IptvAccount[];
@@ -64,6 +65,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [formError, setFormError] = useState('');
+  const [diagSnapshot, setDiagSnapshot] = useState(() => getImageDiagnostics());
 
   const tizen = isTizenRuntime();
 
@@ -619,6 +621,57 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             </span>
           </div>
         </div>
+      </div>
+
+      {/* Image Diagnostics Panel */}
+      <div className="card-box">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Görsel Yükleme Tanısı</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Yüklenen: <strong>{diagSnapshot.loaded}</strong> • Hatalı / Eksik:{' '}
+              <strong>{diagSnapshot.failed}</strong>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-focusable="true"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setDiagSnapshot(getImageDiagnostics())}
+          >
+            <RefreshCw size={14} /> Raporu Yenile
+          </button>
+        </div>
+
+        {diagSnapshot.recentFailures.length > 0 ? (
+          <div
+            style={{
+              maxHeight: 220,
+              overflowY: 'auto',
+              fontFamily: 'monospace',
+              fontSize: 12,
+              background: 'rgba(0,0,0,0.4)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 10,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            {diagSnapshot.recentFailures.map((f, i) => (
+              <div key={`${f.url}-${i}`} style={{ wordBreak: 'break-all', color: '#d0d5e2' }}>
+                <strong style={{ color: '#ff5c6c' }}>{f.title}</strong> → {f.url}{' '}
+                <span style={{ color: 'var(--text-muted)' }}>({f.reason})</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            Henüz kaydedilen görsel hatası yok. Filmler/Diziler/Canlı TV ekranını gezdikten sonra
+            &ldquo;Raporu Yenile&rdquo;ye basarak açılmayan URL&apos;leri görebilirsin.
+          </div>
+        )}
       </div>
     </div>
   );

@@ -30,6 +30,9 @@ interface RawXtreamLive {
   name?: string;
   stream_id?: string | number;
   stream_icon?: string;
+  logo?: string;
+  tvg_logo?: string;
+  icon?: string;
   epg_channel_id?: string;
   category_id?: string | number;
 }
@@ -38,6 +41,10 @@ interface RawXtreamVod {
   stream_id?: string | number;
   name?: string;
   stream_icon?: string;
+  cover?: string;
+  movie_image?: string;
+  poster?: string;
+  backdrop_path?: string[] | string;
   rating?: string | number;
   rating_5based?: number;
   added?: string | number;
@@ -52,6 +59,9 @@ interface RawXtreamSeries {
   series_id?: string | number;
   name?: string;
   cover?: string;
+  cover_big?: string;
+  stream_icon?: string;
+  poster?: string;
   plot?: string;
   cast?: string;
   director?: string;
@@ -272,7 +282,11 @@ export async function loadCatalogForAccount(
             id: String(ch.stream_id ?? idx + 1),
             num: Number(ch.num ?? idx + 1),
             name: ch.name || `Kanal ${idx + 1}`,
-            streamIcon: normalizeImageUrl(ch.stream_icon, account.serverUrl, 'logo'),
+            streamIcon: normalizeImageUrl(
+              ch.stream_icon || ch.logo || ch.tvg_logo || ch.icon,
+              account.serverUrl,
+              'logo'
+            ),
             categoryId: String(ch.category_id ?? ''),
             categoryName: liveCatById.get(String(ch.category_id ?? '')),
             epgChannelId: ch.epg_channel_id || undefined,
@@ -287,10 +301,19 @@ export async function loadCatalogForAccount(
               extractYearFromText(m.releaseDate || m.release_date) ||
               extractYearFromText(name);
             const ratingParsed = parseRatingNum(m.rating, m.rating_5based);
+            const backdrop = extractBackdrop(m.backdrop_path, account.serverUrl);
             return {
               id: String(m.stream_id ?? idx + 1),
               name,
-              streamIcon: normalizeImageUrl(m.stream_icon, account.serverUrl, 'poster'),
+              streamIcon:
+                normalizeImageUrl(
+                  m.stream_icon || m.movie_image || m.cover || m.poster,
+                  account.serverUrl,
+                  'poster'
+                ) ||
+                backdrop ||
+                '',
+              backdrop,
               categoryId: String(m.category_id ?? ''),
               categoryName: vodCatById.get(String(m.category_id ?? '')),
               containerExtension: m.container_extension || 'mp4',
@@ -309,11 +332,19 @@ export async function loadCatalogForAccount(
             const rel = s.releaseDate || s.release_date;
             const year = extractYearFromText(rel) || extractYearFromText(name);
             const ratingParsed = parseRatingNum(s.rating);
+            const backdrop = extractBackdrop(s.backdrop_path, account.serverUrl);
             return {
               id: String(s.series_id ?? idx + 1),
               name,
-              cover: normalizeImageUrl(s.cover, account.serverUrl, 'poster'),
-              backdrop: extractBackdrop(s.backdrop_path, account.serverUrl),
+              cover:
+                normalizeImageUrl(
+                  s.cover || s.cover_big || s.stream_icon || s.poster,
+                  account.serverUrl,
+                  'poster'
+                ) ||
+                backdrop ||
+                '',
+              backdrop,
               categoryId: String(s.category_id ?? ''),
               categoryName: serCatById.get(String(s.category_id ?? '')),
               rating: ratingParsed.str,

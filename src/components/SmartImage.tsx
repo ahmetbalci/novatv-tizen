@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   isTizenRuntime,
   normalizeImageUrl,
@@ -8,6 +8,7 @@ import {
 
 interface SmartImageProps {
   src?: string;
+  secondarySrc?: string;
   alt: string;
   variant?: 'poster' | 'backdrop' | 'logo';
   className?: string;
@@ -15,11 +16,50 @@ interface SmartImageProps {
   fallback?: React.ReactNode;
 }
 
-// In-memory cache of failed URLs (cleared whenever user refreshes the IPTV catalog)
-const failedUrlCache = new Set<string>();
+export interface FailedImageRecord {
+  title: string;
+  url: string;
+  reason: string;
+}
+
+const diagnostics = {
+  loaded: 0,
+  failed: 0,
+  recentFailures: [] as FailedImageRecord[],
+};
+
+function maskSecrets(url: string): string {
+  return url
+    .replace(/(username|user)=[^&]+/gi, '$1=***')
+    .replace(/(password|pass)=[^&]+/gi, '$1=***');
+}
+
+function recordFailure(title: string, url: string, reason: string) {
+  diagnostics.failed += 1;
+  const masked = maskSecrets(url || '(boş URL)');
+  if (diagnostics.recentFailures.some((f) => f.url === masked)) return;
+  diagnostics.recentFailures.unshift({
+    title: title || 'İsimsiz',
+    url: masked,
+    reason,
+  });
+  if (diagnostics.recentFailures.length > 20) {
+    diagnostics.recentFailures.length = 20;
+  }
+}
+
+export function getImageDiagnostics() {
+  return {
+    loaded: diagnostics.loaded,
+    failed: diagnostics.failed,
+    recentFailures: [...diagnostics.recentFailures],
+  };
+}
 
 export function clearFailedImageCache(): void {
-  failedUrlCache.clear();
+  diagnostics.loaded = 0;
+  diagnostics.failed = 0;
+  diagnostics.recentFailures.length = 0;
 }
 
 /**
@@ -87,70 +127,103 @@ export function ChannelBadgeFallback({
 }
 
 /**
- * Resilient TV/Web Poster & Logo loader:
- * - On Samsung Tizen TV: loads every provider image directly with zero CORS restrictions.
- * - On PC dev browser: tries direct load first (no 6-socket localhost bottleneck), and
- *   automatically retries via local proxy (?kind=img) if SSL/CORS/Referer blocks it.
- * - No premature off-screen timer so lazy-loaded images further down the list load reliably.
+ * Builds an ordered list of candidate image URLs to try:
+ * 1) Primary URL (direct or proxy depending on HTTPS custom port)
+ * 2) Alternate mode (proxy if direct failed, or direct if proxy failed)
+ * 3) Protocol flip (http <-> https) via proxy/direct if provider mismatched protocol
+ * 4) Secondary URL (e.g. backdrop_path when cover is broken)
  */
+function buildCandidateList(
+  primaryRaw?: string,
+  secondaryRaw?: string,
+  variant: 'poster' | 'backdrop' | 'logo' = 'poster'
+): string[] {
+  const candidates: string[] = [];
+  const canProxy = !isTizenRuntime() && import.meta.env.DEV;
+
+  const pushUnique = (u: string) => {
+    if (u && !candidates.includes(u)) candidates.push(u);
+  };
+
+  const addForUrl = (raw?: string) => {
+    const norm = normalizeImageUrl(raw, undefined, variant);
+    if (!norm) return;
+
+    const preferProxy = shouldPreferProxyForImage(norm);
+    if (preferProxy && canProxy) {
+      pushUnique(resolveImageProxyUrl(norm));
+      pushUnique(norm);
+    } else {
+      pushUnique(norm);
+      if (canProxy) pushUnique(resolveImageProxyUrl(norm));
+    }
+
+    // Also try original un-resized TMDB or protocol flip if the first attempts fail
+    if (norm.startsWith('http://')) {
+      const httpsAlt = norm.replace(/^http:\/\//i, 'https://');
+      pushUnique(canProxy ? resolveImageProxyUrl(httpsAlt) : httpsAlt);
+    } else if (norm.startsWith('https://') && !norm.includes('image.tmdb.org')) {
+      const httpAlt = norm.replace(/^https:\/\//i, 'http://');
+      pushUnique(canProxy ? resolveImageProxyUrl(httpAlt) : httpAlt);
+    }
+  };
+
+  addForUrl(primaryRaw);
+  if (secondaryRaw && secondaryRaw !== primaryRaw) {
+    addForUrl(secondaryRaw);
+  }
+
+  return candidates;
+}
+
 export const SmartImage: React.FC<SmartImageProps> = ({
   src,
+  secondarySrc,
   alt,
   variant = 'poster',
   className,
   style,
   fallback,
 }) => {
-  const normalized = normalizeImageUrl(src, undefined, variant);
-  const preferProxy = shouldPreferProxyForImage(normalized);
+  const candidates = useMemo(
+    () => buildCandidateList(src, secondarySrc, variant),
+    [src, secondarySrc, variant]
+  );
 
-  const initialStep = (): 'direct' | 'proxy' | 'failed' => {
-    if (!normalized || failedUrlCache.has(normalized)) return 'failed';
-    return preferProxy ? 'proxy' : 'direct';
-  };
-
-  const [step, setStep] = useState<'direct' | 'proxy' | 'failed'>(initialStep);
+  const [idx, setIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const triedBothRef = useRef(false);
 
   useEffect(() => {
-    triedBothRef.current = false;
+    setIdx(0);
     setLoaded(false);
-    setStep(initialStep());
+    if (candidates.length === 0 && alt) {
+      recordFailure(alt, src || '', 'Sunucudan görsel URL boş geldi');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [normalized, preferProxy]);
+  }, [src, secondarySrc, variant]);
 
-  const advanceOnError = useCallback(() => {
-    if (!normalized) {
-      setStep('failed');
-      return;
-    }
-    const canProxy = !isTizenRuntime() && import.meta.env.DEV;
-    if (!triedBothRef.current && canProxy) {
-      triedBothRef.current = true;
-      if (step === 'direct') {
-        setStep('proxy');
-        return;
+  const handleFail = useCallback(
+    (reason: string) => {
+      if (idx + 1 < candidates.length) {
+        setIdx((prev) => prev + 1);
+      } else {
+        recordFailure(alt, src || secondarySrc || '', reason);
+        setIdx(candidates.length);
       }
-      if (step === 'proxy') {
-        setStep('direct');
-        return;
-      }
-    }
-    failedUrlCache.add(normalized);
-    setStep('failed');
-  }, [normalized, step]);
+    },
+    [idx, candidates.length, alt, src, secondarySrc]
+  );
 
-  if (!normalized || step === 'failed') {
+  if (candidates.length === 0 || idx >= candidates.length) {
     if (fallback !== undefined) return <>{fallback}</>;
     return <div className="poster-fallback">{alt}</div>;
   }
 
-  const resolvedSrc = step === 'proxy' ? resolveImageProxyUrl(normalized) : normalized;
+  const activeUrl = candidates[idx];
 
   return (
     <img
-      src={resolvedSrc}
+      src={activeUrl}
       alt={alt}
       className={`${className || ''}${!loaded ? ' img-loading' : ''}`.trim()}
       style={style}
@@ -160,12 +233,13 @@ export const SmartImage: React.FC<SmartImageProps> = ({
       onLoad={(e) => {
         const img = e.currentTarget;
         if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
-          advanceOnError();
+          handleFail('1x1 boş/şeffaf görsel döndü');
           return;
         }
+        diagnostics.loaded += 1;
         setLoaded(true);
       }}
-      onError={advanceOnError}
+      onError={() => handleFail('Görsel indirilemedi (404 / 403 / erişim hatası)')}
     />
   );
 };
