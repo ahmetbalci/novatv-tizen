@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Check, Delete, Space, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Delete, Search, Space, Trash2, X } from 'lucide-react';
+import { isTizenRuntime } from '../services/urlParser';
 
 interface TvKeyboardProps {
   value: string;
@@ -31,18 +32,32 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
   compact = false,
 }) => {
   const [symbols, setSymbols] = useState(false);
-  const [lowercase, setLowercase] = useState(urlMode);
+  // Auto-capitalize first letter when input is empty (unless URL mode), then switch to lowercase automatically
+  const [uppercase, setUppercase] = useState(!urlMode && value.length === 0);
 
   const activeRows = symbols ? ROWS_SYMBOLS : ROWS_TR;
 
   const appendKey = (k: string) => {
-    const ch = !symbols && lowercase ? k.toLocaleLowerCase('tr-TR') : k;
+    const isLetter = !symbols && /[A-ZÇĞİÖŞÜ]/.test(k);
+    const ch = isLetter ? (uppercase ? k : k.toLocaleLowerCase('tr-TR')) : k;
     onChange(value + ch);
+    if (isLetter && uppercase) {
+      setUppercase(false);
+    }
   };
 
   const backspace = () => {
     if (!value) return;
-    onChange(value.slice(0, -1));
+    const next = value.slice(0, -1);
+    onChange(next);
+    if (next.length === 0 && !urlMode) {
+      setUppercase(true);
+    }
+  };
+
+  const clearAll = () => {
+    onChange('');
+    if (!urlMode) setUppercase(true);
   };
 
   return (
@@ -50,7 +65,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
       {activeRows.map((row, rIdx) => (
         <div key={rIdx} className="tv-kb-row">
           {row.map((k) => {
-            const label = !symbols && lowercase ? k.toLocaleLowerCase('tr-TR') : k;
+            const label = !symbols && !uppercase ? k.toLocaleLowerCase('tr-TR') : k;
             const isWide = k.length > 2;
             return (
               <button
@@ -71,10 +86,10 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
         <button
           type="button"
           data-focusable="true"
-          className="tv-kb-key tv-kb-action"
-          onClick={() => setLowercase((l) => !l)}
+          className={`tv-kb-key tv-kb-action ${uppercase && !symbols ? 'active' : ''}`}
+          onClick={() => setUppercase((u) => !u)}
         >
-          {lowercase ? 'ABC' : 'abc'}
+          {uppercase ? '⇧ ABC' : '⇧ abc'}
         </button>
         <button
           type="button"
@@ -90,7 +105,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
           className="tv-kb-key tv-kb-space"
           onClick={() => onChange(`${value} `)}
         >
-          <Space size={16} /> Boşluk
+          <Space size={15} /> Boşluk
         </button>
         <button
           type="button"
@@ -99,16 +114,16 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
           onClick={backspace}
           title="Sil"
         >
-          <Delete size={16} /> Sil
+          <Delete size={15} /> Sil
         </button>
         <button
           type="button"
           data-focusable="true"
           className="tv-kb-key tv-kb-action"
-          onClick={() => onChange('')}
+          onClick={clearAll}
           title="Temizle"
         >
-          <Trash2 size={16} /> Temizle
+          <Trash2 size={15} /> Temizle
         </button>
         {onSubmit && (
           <button
@@ -117,7 +132,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
             className="tv-kb-key tv-kb-done"
             onClick={onSubmit}
           >
-            <Check size={16} /> Tamam
+            <Check size={15} /> Tamam
           </button>
         )}
       </div>
@@ -125,8 +140,8 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
   );
 };
 
-interface TvKeyboardModalProps {
-  title: string;
+interface TvDockedKeyboardProps {
+  label: string;
   value: string;
   placeholder?: string;
   urlMode?: boolean;
@@ -134,52 +149,116 @@ interface TvKeyboardModalProps {
   onClose: () => void;
 }
 
-export const TvKeyboardModal: React.FC<TvKeyboardModalProps> = ({
-  title,
+/**
+ * Non-blocking compact mini-keyboard docked cleanly at the bottom edge of the screen.
+ * Keeps the entire movie/series/channel grid ABOVE 100% visible & updating live on every keypress!
+ */
+export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
+  label,
   value,
   placeholder,
   urlMode = false,
   onChange,
   onClose,
 }) => {
+  // Close cleanly with ESC / Return key without exiting the page
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.keyCode === 10009 || e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return (
-    <div
-      className="modal-backdrop"
-      data-focus-scope="modal"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="tv-kb-modal">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 20 }}>{title}</h3>
-          <button
-            type="button"
-            data-focusable="true"
-            className="btn btn-ghost btn-sm"
-            onClick={onClose}
-          >
-            <X size={16} /> Kapat
-          </button>
+    <div className="tv-kb-dock" role="region" aria-label={label}>
+      <div className="tv-kb-dock-head">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+          <Search size={16} color="#ff2a3c" style={{ flexShrink: 0 }} />
+          <span style={{ fontSize: 13, color: 'var(--text-secondary)', flexShrink: 0 }}>
+            {label}:
+          </span>
+          <span className="tv-kb-dock-preview">
+            {value || placeholder || 'Yazmak için harf seç...'}
+          </span>
         </div>
-
-        <input
-          type="text"
+        <button
+          type="button"
           data-focusable="true"
-          className="search-input"
-          style={{ width: '100%', height: 52, fontSize: 17 }}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
-
-        <TvKeyboard
-          value={value}
-          onChange={onChange}
-          onSubmit={onClose}
-          urlMode={urlMode}
-        />
+          className="btn btn-ghost btn-sm"
+          onClick={onClose}
+        >
+          <X size={15} /> Gizle
+        </button>
       </div>
+
+      <TvKeyboard
+        value={value}
+        onChange={onChange}
+        onSubmit={onClose}
+        urlMode={urlMode}
+        compact
+      />
     </div>
+  );
+};
+
+interface TvSearchInputProps {
+  value: string;
+  placeholder: string;
+  className?: string;
+  urlMode?: boolean;
+  onChange: (next: string) => void;
+}
+
+/**
+ * Drop-in search/text input that opens the non-blocking bottom mini TV keyboard
+ * automatically when clicked or activated with TV remote OK — while still letting
+ * PC users type directly with their physical keyboard!
+ */
+export const TvSearchInput: React.FC<TvSearchInputProps> = ({
+  value,
+  placeholder,
+  className = 'search-input',
+  urlMode = false,
+  onChange,
+}) => {
+  const [open, setOpen] = useState(false);
+  const tizen = isTizenRuntime();
+
+  return (
+    <>
+      <input
+        type="text"
+        data-focusable="true"
+        className={className}
+        placeholder={placeholder}
+        value={value}
+        readOnly={tizen}
+        onClick={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.keyCode === 13) {
+            e.preventDefault();
+            setOpen((prev) => !prev);
+          }
+        }}
+        onChange={(e) => onChange(e.target.value)}
+      />
+
+      {open && (
+        <TvDockedKeyboard
+          label={placeholder.replace(/\.\.\.$/, '')}
+          value={value}
+          placeholder={placeholder}
+          urlMode={urlMode}
+          onChange={onChange}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
   );
 };

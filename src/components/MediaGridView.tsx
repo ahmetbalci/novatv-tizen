@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpDown, Clapperboard, Film, Filter, Keyboard } from 'lucide-react';
+import { ArrowUpDown, Clapperboard, Film, Filter } from 'lucide-react';
 import type { Category, IptvAccount, SeriesItem, VodMovie } from '../types/iptv';
 import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
 import { SmartImage } from './SmartImage';
-import { TvKeyboardModal } from './TvKeyboard';
+import { TvSearchInput } from './TvKeyboard';
 
 interface MediaGridViewProps {
   account: IptvAccount;
@@ -166,7 +166,6 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
 }) => {
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
-  const [kbOpen, setKbOpen] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('release_desc');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [renderLimit, setRenderLimit] = useState(BATCH_SIZE);
@@ -262,23 +261,11 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
         </h1>
 
         <div className="toolbar-controls">
-          <input
-            type="text"
-            data-focusable="true"
-            className="search-input"
-            placeholder={mode === 'movies' ? 'Film adı ara...' : 'Dizi adı ara...'}
+          <TvSearchInput
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            placeholder={mode === 'movies' ? 'Film adı ara...' : 'Dizi adı ara...'}
+            onChange={setQuery}
           />
-          <button
-            type="button"
-            data-focusable="true"
-            className="btn btn-ghost"
-            onClick={() => setKbOpen(true)}
-            title="TV Ekran Klavyesi"
-          >
-            <Keyboard size={18} /> Klavye
-          </button>
 
           <div className="sort-box">
             <ArrowUpDown size={16} color="#ff2a3c" style={{ flexShrink: 0 }} />
@@ -300,15 +287,6 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
       </div>
 
       {/* Quick Filter Chips Bar */}
-      {kbOpen && (
-        <TvKeyboardModal
-          title={mode === 'movies' ? 'Film Ara' : 'Dizi Ara'}
-          value={query}
-          placeholder={mode === 'movies' ? 'Film adı...' : 'Dizi adı...'}
-          onChange={setQuery}
-          onClose={() => setKbOpen(false)}
-        />
-      )}
       <div className="filter-strip">
         <span className="filter-strip-label">
           <Filter size={14} /> Hızlı Filtre:
