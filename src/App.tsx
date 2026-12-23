@@ -363,6 +363,23 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {!loadingCatalog && !catalogError && Boolean(catalog.failedLists?.length) && (
+            <div className="top-banner-notice">
+              <span>
+                <strong>Eksik yüklendi:</strong> {catalog.failedLists!.join(', ')} sunucudan tam
+                alınamadı.
+              </span>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-accent btn-sm"
+                onClick={() => setReloadTick((t) => t + 1)}
+              >
+                <RefreshCw size={16} /> Tekrar Dene
+              </button>
+            </div>
+          )}
+
           {loadingCatalog && section !== 'accounts' ? (
             <div
               style={{

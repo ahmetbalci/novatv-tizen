@@ -3,6 +3,7 @@ import { Heart, Play, Radio, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
 import { foldText, nameMatches } from '../services/search';
 import { fetchShortEpg } from '../services/xtreamApi';
+import { SmartImage } from './SmartImage';
 
 interface LiveTvViewProps {
   account: IptvAccount;
@@ -15,6 +16,22 @@ interface LiveTvViewProps {
 }
 
 const PAGE_SIZE = 80;
+
+// Constants, so that moving the selection does not re-render every logo in the list
+const ROW_LOGO_FALLBACK = (
+  <div
+    className="channel-logo"
+    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+  >
+    <Radio size={18} color="#6c7285" />
+  </div>
+);
+const PREVIEW_LOGO_STYLE: React.CSSProperties = { width: 180, height: 84, objectFit: 'scale-down' };
+const PREVIEW_LOGO_FALLBACK = (
+  <div style={{ height: 84, display: 'flex', alignItems: 'center' }}>
+    <Tv size={48} color="#ff2a3c" />
+  </div>
+);
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
   account,
@@ -164,16 +181,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onDoubleClick={() => onPlayChannel(ch, filtered)}
                 >
                   <span className="channel-num">{ch.num}</span>
-                  {ch.streamIcon ? (
-                    <img src={ch.streamIcon} alt="" className="channel-logo" loading="lazy" />
-                  ) : (
-                    <div
-                      className="channel-logo"
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      <Radio size={18} color="#6c7285" />
-                    </div>
-                  )}
+                  <SmartImage
+                    src={ch.streamIcon}
+                    title={ch.name}
+                    alt=""
+                    size="w300"
+                    className="channel-logo"
+                    fallback={ROW_LOGO_FALLBACK}
+                  />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
@@ -233,15 +248,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   textAlign: 'center',
                 }}
               >
-                {selectedChannel.streamIcon ? (
-                  <img
-                    src={selectedChannel.streamIcon}
-                    alt={selectedChannel.name}
-                    style={{ maxHeight: 84, maxWidth: 180, objectFit: 'contain' }}
-                  />
-                ) : (
-                  <Tv size={48} color="#ff2a3c" />
-                )}
+                <SmartImage
+                  src={selectedChannel.streamIcon}
+                  title={selectedChannel.name}
+                  size="w300"
+                  style={PREVIEW_LOGO_STYLE}
+                  fallback={PREVIEW_LOGO_FALLBACK}
+                />
                 <div style={{ fontSize: 20, fontWeight: 800 }}>{selectedChannel.name}</div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                   Kanal #{selectedChannel.num} • {selectedChannel.categoryName || 'Canlı TV'}

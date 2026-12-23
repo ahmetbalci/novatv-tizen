@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Clapperboard, Film } from 'lucide-react';
 import type { Category, SeriesItem, VodMovie } from '../types/iptv';
 import { foldText, nameMatches } from '../services/search';
+import { SmartImage } from './SmartImage';
 
 interface MediaGridViewProps {
   mode: 'movies' | 'series';
@@ -123,11 +124,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                     onClick={() => onSelectMovie?.(m)}
                   >
                     <div className="poster-thumb">
-                      {m.streamIcon ? (
-                        <img src={m.streamIcon} alt={m.name} loading="lazy" />
-                      ) : (
-                        <div className="poster-fallback">{m.name}</div>
-                      )}
+                      <SmartImage src={m.streamIcon} title={m.name} />
                       {m.rating && <span className="poster-rating">★ {m.rating}</span>}
                     </div>
                     <div className="poster-meta">
@@ -147,11 +144,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                     onClick={() => onSelectSeries?.(s)}
                   >
                     <div className="poster-thumb">
-                      {s.cover ? (
-                        <img src={s.cover} alt={s.name} loading="lazy" />
-                      ) : (
-                        <div className="poster-fallback">{s.name}</div>
-                      )}
+                      <SmartImage src={s.cover} title={s.name} />
                       {s.rating && <span className="poster-rating">★ {s.rating}</span>}
                     </div>
                     <div className="poster-meta">

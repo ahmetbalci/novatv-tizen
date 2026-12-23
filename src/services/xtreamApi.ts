@@ -202,6 +202,20 @@ export async function loadCatalogForAccount(
         timezone: authRaw?.server_info?.timezone,
       };
 
+      const failedLists = new Set<string>();
+      const loadList = async <T>(action: string, label: string): Promise<T[]> => {
+        const url = xtreamApiUrl(account, action);
+        try {
+          return await fetchJson<T[]>(url, useDevProxy).catch(() =>
+            // Large lists can be slow, so give the second attempt more time
+            fetchJson<T[]>(url, useDevProxy, 60000)
+          );
+        } catch {
+          failedLists.add(label);
+          return [];
+        }
+      };
+
       const [
         liveCatsRaw,
         liveRaw,
@@ -210,13 +224,17 @@ export async function loadCatalogForAccount(
         seriesCatsRaw,
         seriesRaw,
       ] = await Promise.all([
-        fetchJson<RawXtreamCategory[]>(xtreamApiUrl(account, 'get_live_categories'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamLive[]>(xtreamApiUrl(account, 'get_live_streams'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamCategory[]>(xtreamApiUrl(account, 'get_vod_categories'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamVod[]>(xtreamApiUrl(account, 'get_vod_streams'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamCategory[]>(xtreamApiUrl(account, 'get_series_categories'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamSeries[]>(xtreamApiUrl(account, 'get_series'), useDevProxy).catch(() => []),
+        loadList<RawXtreamCategory>('get_live_categories', 'Canlı TV'),
+        loadList<RawXtreamLive>('get_live_streams', 'Canlı TV'),
+        loadList<RawXtreamCategory>('get_vod_categories', 'Filmler'),
+        loadList<RawXtreamVod>('get_vod_streams', 'Filmler'),
+        loadList<RawXtreamCategory>('get_series_categories', 'Diziler'),
+        loadList<RawXtreamSeries>('get_series', 'Diziler'),
       ]);
+
+      if (failedLists.size === 3 && [liveRaw, vodRaw, seriesRaw].every((list) => !list?.length)) {
+        throw new Error('Sunucuya bağlanıldı ama kanal, film ve dizi listeleri alınamadı.');
+      }
 
       const liveCategories = mapCategories(liveCatsRaw);
       const vodCategories = mapCategories(vodCatsRaw);
@@ -283,6 +301,7 @@ export async function loadCatalogForAccount(
         seriesList,
         authInfo,
         sourceMode: 'xtream',
+        failedLists: Array.from(failedLists),
       };
     } catch (xtreamErr) {
       // If Xtream API fails and an M3U URL exists, fall back automatically to M3U Plus parsing!

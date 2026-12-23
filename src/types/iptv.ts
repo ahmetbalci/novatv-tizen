@@ -188,6 +188,8 @@ export interface CatalogBundle {
   seriesList: SeriesItem[];
   authInfo?: XtreamAuthInfo;
   sourceMode: 'xtream' | 'm3u' | 'demo';
+  /** Lists the provider did not deliver, e.g. "Filmler"; the rest of the catalog is usable */
+  failedLists?: string[];
 }
 
 export type NavSection =

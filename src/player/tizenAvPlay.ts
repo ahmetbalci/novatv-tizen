@@ -1,3 +1,4 @@
+import { LiveReconnect } from './liveReconnect';
 import {
   cleanSubtitleText,
   formatLanguageLabel,
@@ -71,6 +72,9 @@ export class TizenAvPlayEngine implements PlayerEngine {
   private triedFallback = false;
   private destroyed = false;
   private syncOffsetMs = 0;
+  private aspectRatio: NonNullable<LoadOptions['aspectRatio']> = 'contain';
+  private openId = 0;
+  private reconnect = new LiveReconnect((url, options) => void this.openUrl(url, options));
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
@@ -79,20 +83,31 @@ export class TizenAvPlayEngine implements PlayerEngine {
   async load(options: LoadOptions): Promise<void> {
     this.currentOptions = options;
     this.triedFallback = false;
+    this.aspectRatio = options.aspectRatio || 'contain';
+    this.reconnect.reset(options);
     await this.openUrl(options.url, options);
   }
 
-  private async openUrl(url: string, options: LoadOptions): Promise<void> {
-    const avplay = getAvPlay();
-    if (!avplay) {
-      this.callbacks.onError('Samsung AVPlay API bu cihazda bulunamadı.');
-      return;
+  /** Live: schedules a reconnect. VOD: tries the fallback URL once. */
+  private tryRecover(options: LoadOptions): boolean {
+    if (options.isLive) {
+      this.openId++;
+      if (!this.reconnect.schedule()) return false;
+      this.closePlayer();
+      this.clearSubtitleTimer();
+      this.callbacks.onSubtitleCue('');
+      this.callbacks.onStateChange('buffering');
+      return true;
     }
+    if (this.triedFallback || !options.fallbackUrl) return false;
+    this.triedFallback = true;
+    void this.openUrl(options.fallbackUrl, options);
+    return true;
+  }
 
-    this.clearSubtitleTimer();
-    this.callbacks.onSubtitleCue('');
-    this.callbacks.onStateChange('loading');
-
+  private closePlayer(): void {
+    const avplay = getAvPlay();
+    if (!avplay) return;
     try {
       const state = avplay.getState();
       if (state && state !== 'NONE' && state !== 'IDLE') {
@@ -102,12 +117,29 @@ export class TizenAvPlayEngine implements PlayerEngine {
     } catch {
       // Ignore cleanup errors on cold start
     }
+  }
+
+  private async openUrl(url: string, options: LoadOptions): Promise<void> {
+    const avplay = getAvPlay();
+    if (!avplay) {
+      this.callbacks.onError('Samsung AVPlay API bu cihazda bulunamadı.');
+      return;
+    }
+
+    // AVPlay is a singleton: late callbacks from an earlier open must be ignored
+    const openId = ++this.openId;
+    const isStale = () => this.destroyed || openId !== this.openId;
+
+    this.clearSubtitleTimer();
+    this.callbacks.onSubtitleCue('');
+    this.callbacks.onStateChange('loading');
+    this.closePlayer();
 
     try {
       avplay.open(url);
       // Tizen TV logical video plane is 1920x1080 even on 4K S90D OLED panels (scales natively to 4K HDR)
       avplay.setDisplayRect(0, 0, 1920, 1080);
-      this.setAspectRatio(options.aspectRatio || 'contain');
+      this.setAspectRatio(this.aspectRatio);
 
       // Tune buffer for low-latency Live TV vs smooth 4K VOD
       try {
@@ -131,19 +163,22 @@ export class TizenAvPlayEngine implements PlayerEngine {
 
       avplay.setListener({
         onbufferingstart: () => {
-          if (!this.destroyed) this.callbacks.onStateChange('buffering');
+          if (isStale()) return;
+          this.reconnect.interrupted();
+          this.callbacks.onStateChange('buffering');
         },
         onbufferingprogress: (percent: unknown) => {
-          if (!this.destroyed) this.callbacks.onBufferingProgress(Number(percent) || 0);
+          if (!isStale()) this.callbacks.onBufferingProgress(Number(percent) || 0);
         },
         onbufferingcomplete: () => {
-          if (!this.destroyed) {
-            this.callbacks.onBufferingProgress(100);
-            this.callbacks.onStateChange('playing');
-          }
+          if (isStale()) return;
+          this.reconnect.playing();
+          this.callbacks.onBufferingProgress(100);
+          this.callbacks.onStateChange('playing');
         },
         oncurrentplaytime: (currentTimeMs: unknown) => {
-          if (this.destroyed) return;
+          if (isStale()) return;
+          this.reconnect.playing();
           const sec = Math.max(0, Number(currentTimeMs) / 1000);
           this.currentSec = sec;
           if (!this.durationSec) {
@@ -157,21 +192,19 @@ export class TizenAvPlayEngine implements PlayerEngine {
           this.callbacks.onTimeUpdate(sec, options.isLive ? 0 : this.durationSec);
         },
         onstreamcompleted: () => {
-          if (this.destroyed) return;
+          if (isStale()) return;
           if (options.isLive) {
-            // Auto-reconnect dropped live streams
-            setTimeout(() => {
-              if (!this.destroyed && this.currentOptions) {
-                void this.openUrl(url, this.currentOptions);
-              }
-            }, 1500);
+            // A live stream only completes when the connection drops
+            if (this.tryRecover(options)) return;
+            this.callbacks.onStateChange('error');
+            this.callbacks.onError('AVPlay yayın hatası: yayın bağlantısı kesildi');
           } else {
             this.callbacks.onStateChange('ended');
             this.callbacks.onEnded();
           }
         },
         onsubtitlechange: (durationMs: unknown, text: unknown) => {
-          if (this.destroyed) return;
+          if (isStale()) return;
           if (this.activeSubtitleIndex === null) return;
           const cleaned = cleanSubtitleText(String(text || ''));
           this.callbacks.onSubtitleCue(cleaned);
@@ -184,12 +217,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
           }
         },
         onerror: (eventType: unknown) => {
-          if (this.destroyed) return;
-          if (!this.triedFallback && options.fallbackUrl) {
-            this.triedFallback = true;
-            void this.openUrl(options.fallbackUrl, options);
-            return;
-          }
+          if (isStale() || this.tryRecover(options)) return;
           this.callbacks.onStateChange('error');
           this.callbacks.onError(`AVPlay yayın hatası: ${String(eventType)}`);
         },
@@ -197,7 +225,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
 
       avplay.prepareAsync(
         () => {
-          if (this.destroyed) return;
+          if (isStale()) return;
           try {
             const rawDur = avplay.getDuration();
             this.durationSec = options.isLive || rawDur <= 0 ? 0 : rawDur / 1000;
@@ -214,23 +242,20 @@ export class TizenAvPlayEngine implements PlayerEngine {
           }
 
           avplay.play();
+          this.reconnect.playing();
           this.callbacks.onStateChange('playing');
           // Track selection is only reliable once AVPlay is in the PLAYING state
           this.discoverTracks(options);
           if (this.syncOffsetMs) this.applySubtitleSyncOffset();
         },
         (err) => {
-          if (this.destroyed) return;
-          if (!this.triedFallback && options.fallbackUrl) {
-            this.triedFallback = true;
-            void this.openUrl(options.fallbackUrl, options);
-            return;
-          }
+          if (isStale() || this.tryRecover(options)) return;
           this.callbacks.onStateChange('error');
           this.callbacks.onError(`Yayın hazırlanamadı: ${String(err)}`);
         }
       );
     } catch (err) {
+      if (isStale() || (options.isLive && this.tryRecover(options))) return;
       this.callbacks.onStateChange('error');
       this.callbacks.onError(`AVPlay başlatma hatası: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -342,6 +367,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
     if (!avplay) return;
     try {
       avplay.pause();
+      this.reconnect.interrupted();
       this.callbacks.onStateChange('paused');
     } catch {
       // Ignore
@@ -432,6 +458,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   setAspectRatio(mode: 'contain' | 'cover' | 'stretch'): void {
+    this.aspectRatio = mode;
     const avplay = getAvPlay();
     if (!avplay) return;
     try {
@@ -446,6 +473,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   suspend(): void {
+    this.reconnect.suspend();
     const avplay = getAvPlay();
     if (!avplay) return;
     try {
@@ -456,6 +484,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   restore(): void {
+    if (this.reconnect.restore()) return;
     const avplay = getAvPlay();
     if (!avplay) return;
     try {
@@ -474,6 +503,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
 
   destroy(): void {
     this.destroyed = true;
+    this.reconnect.cancel();
     this.clearSubtitleTimer();
     const avplay = getAvPlay();
     if (!avplay) return;

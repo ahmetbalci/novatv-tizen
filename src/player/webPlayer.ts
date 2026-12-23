@@ -9,6 +9,7 @@ import {
   type MediaProbe,
   type ProbedTrack,
 } from './ffmpegSource';
+import { LiveReconnect } from './liveReconnect';
 import {
   cleanSubtitleText,
   formatLanguageLabel,
@@ -40,6 +41,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     'HTML5 Video';
   private loadId = 0;
   private syncOffsetSec = 0;
+  private reconnect = new LiveReconnect((url, options) => void this.openSource(url, options));
   // Set while a movie file is played through FFmpeg (PC only)
   private remux: {
     url: string;
@@ -69,18 +71,21 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   }
 
   private onPlaying = () => {
-    if (this.destroyed) return;
+    if (this.destroyed || this.reconnect.pending) return;
+    this.reconnect.playing();
     this.callbacks.onStateChange('playing');
     this.emitStats();
   };
 
   private onPause = () => {
-    if (this.destroyed || this.video.ended) return;
+    if (this.destroyed || this.video.ended || this.reconnect.pending) return;
+    this.reconnect.interrupted();
     this.callbacks.onStateChange('paused');
   };
 
   private onWaiting = () => {
     if (this.destroyed) return;
+    this.reconnect.interrupted();
     this.callbacks.onStateChange('buffering');
   };
 
@@ -105,6 +110,13 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     if (this.destroyed) return;
     // The converted stream also ends when the connection drops: continue from the same position
     if (this.remux && this.duration() - this.position() > 30 && this.resumeRemux()) return;
+    // A live stream only ends when the connection drops
+    if (this.currentOptions?.isLive) {
+      if (this.tryRecover()) return;
+      this.callbacks.onStateChange('error');
+      this.callbacks.onError('Yayın bağlantısı kesildi.');
+      return;
+    }
     this.callbacks.onStateChange('ended');
     this.callbacks.onEnded();
   };
@@ -145,7 +157,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       }
       if (this.resumeRemux()) return;
     }
-    if (this.tryFallback()) return;
+    if (this.tryRecover()) return;
     const mediaErr = this.video.error;
     const codeMsg = mediaErr ? `Kod ${mediaErr.code}` : 'Bilinmeyen medya hatası';
     this.callbacks.onStateChange('error');
@@ -154,7 +166,15 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     );
   };
 
-  private tryFallback(): boolean {
+  /** Live: schedules a reconnect. VOD: tries the fallback URL once. */
+  private tryRecover(): boolean {
+    if (this.currentOptions?.isLive) {
+      this.loadId++;
+      if (!this.reconnect.schedule()) return false;
+      this.cleanupEngines();
+      this.callbacks.onStateChange('buffering');
+      return true;
+    }
     if (!this.triedFallback && this.currentOptions?.fallbackUrl) {
       this.triedFallback = true;
       void this.openSource(this.currentOptions.fallbackUrl, this.currentOptions);
@@ -166,6 +186,8 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   async load(options: LoadOptions): Promise<void> {
     this.currentOptions = options;
     this.triedFallback = false;
+    this.reconnect.reset(options);
+    this.setAspectRatio(options.aspectRatio || 'contain');
     await this.openSource(options.url, options);
   }
 
@@ -201,7 +223,10 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     const loadId = ++this.loadId;
     this.cleanupEngines();
     this.callbacks.onStateChange('loading');
-    this.setAspectRatio(options.aspectRatio || 'contain');
+    const isStale = () => this.destroyed || loadId !== this.loadId;
+    const onPlayRejected = () => {
+      if (!isStale()) this.callbacks.onStateChange('paused');
+    };
 
     const url = resolveNetworkUrl(rawUrl, options.useDevProxy !== false);
     const low = rawUrl.toLowerCase();
@@ -222,9 +247,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (this.destroyed) return;
         this.refreshHlsTracks(options);
-        void this.video.play().catch(() => {
-          this.callbacks.onStateChange('paused');
-        });
+        void this.video.play().catch(onPlayRejected);
       });
 
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => this.refreshHlsTracks(options));
@@ -233,18 +256,28 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, () => this.refreshHlsTracks(options, false));
       hls.on(Hls.Events.LEVEL_SWITCHED, () => this.emitStats());
 
+      let recoveredMedia = false;
       hls.on(Hls.Events.ERROR, (_, data) => {
-        if (this.destroyed) return;
+        if (isStale()) return;
         if (data.fatal) {
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            if (!this.tryFallback()) {
+            if (this.tryRecover()) return;
+            if (options.isLive) {
+              this.failHls(data.details);
+            } else {
               hls.startLoad();
             }
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else if (!this.tryFallback()) {
-            this.callbacks.onStateChange('error');
-            this.callbacks.onError(`HLS oynatma hatası: ${data.details}`);
+            // One in-place recovery per live connection, then a full reconnect
+            if (!options.isLive || !recoveredMedia) {
+              recoveredMedia = true;
+              this.reconnect.interrupted();
+              hls.recoverMediaError();
+            } else if (!this.tryRecover()) {
+              this.failHls(data.details);
+            }
+          } else if (!this.tryRecover()) {
+            this.failHls(data.details);
           }
         }
       });
@@ -260,7 +293,8 @@ export class WebHybridPlayerEngine implements PlayerEngine {
         {
           type: 'mpegts',
           isLive: options.isLive,
-          url,
+          // Loaded inside a worker, where a relative address cannot be resolved
+          url: new URL(url, window.location.href).href,
         },
         {
           enableWorker: true,
@@ -272,16 +306,24 @@ export class WebHybridPlayerEngine implements PlayerEngine {
       );
       this.tsPlayer = tsPlayer;
       tsPlayer.on(mpegts.Events.ERROR, (errType: string, errDetail: string) => {
-        if (this.destroyed) return;
-        if (this.tryFallback()) return;
+        if (isStale() || this.tryRecover()) return;
         this.callbacks.onStateChange('error');
         this.callbacks.onError(`MPEG-TS yayın hatası (${errType}: ${errDetail})`);
       });
+      if (options.isLive) {
+        tsPlayer.on(mpegts.Events.LOADING_COMPLETE, () => {
+          if (isStale()) return;
+          // Play what is already buffered first; onEnded reconnects after that
+          const { buffered } = this.video;
+          if (buffered.length && buffered.end(buffered.length - 1) > this.video.currentTime) return;
+          if (this.tryRecover()) return;
+          this.callbacks.onStateChange('error');
+          this.callbacks.onError('MPEG-TS yayın hatası (yayın bağlantısı kesildi)');
+        });
+      }
       tsPlayer.attachMediaElement(this.video);
       tsPlayer.load();
-      void this.video.play().catch(() => {
-        this.callbacks.onStateChange('paused');
-      });
+      void this.video.play().catch(onPlayRejected);
       this.callbacks.onTracksUpdate([], []);
       this.emitStats();
       return;
@@ -289,7 +331,7 @@ export class WebHybridPlayerEngine implements PlayerEngine {
 
     if (!options.isLive && options.useDevProxy !== false) {
       const probe = await probeMedia(rawUrl);
-      if (this.destroyed || loadId !== this.loadId) return;
+      if (isStale()) return;
       if (probe && !canPlayDirectly(probe)) {
         this.startRemux(rawUrl, probe, options);
         return;
@@ -300,9 +342,12 @@ export class WebHybridPlayerEngine implements PlayerEngine {
     this.engineLabel = 'HTML5 Video';
     this.video.src = url;
     this.video.load();
-    void this.video.play().catch(() => {
-      this.callbacks.onStateChange('paused');
-    });
+    void this.video.play().catch(onPlayRejected);
+  }
+
+  private failHls(details: string): void {
+    this.callbacks.onStateChange('error');
+    this.callbacks.onError(`HLS oynatma hatası: ${details}`);
   }
 
   private toMediaTrack(track: ProbedTrack, active: boolean): MediaTrack {
@@ -592,16 +637,19 @@ export class WebHybridPlayerEngine implements PlayerEngine {
   }
 
   suspend(): void {
+    this.reconnect.suspend();
     this.video.pause();
   }
 
   restore(): void {
+    if (this.reconnect.restore()) return;
     void this.video.play().catch(() => {});
   }
 
   destroy(): void {
     this.destroyed = true;
     this.loadId++;
+    this.reconnect.cancel();
     this.video.removeEventListener('playing', this.onPlaying);
     this.video.removeEventListener('pause', this.onPause);
     this.video.removeEventListener('waiting', this.onWaiting);

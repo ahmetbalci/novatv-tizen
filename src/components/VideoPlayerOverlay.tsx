@@ -40,6 +40,8 @@ interface VideoPlayerOverlayProps {
   onClose: () => void;
 }
 
+const CHANNEL_PAGE = 50;
+
 type DrawerMode = 'none' | 'audio' | 'subtitle' | 'channels';
 
 function formatClock(seconds: number): string {
@@ -90,6 +92,17 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     useAvPlay && playerSettings.aspectRatio === 'cover' ? 'stretch' : playerSettings.aspectRatio
   );
   const [showNextBanner, setShowNextBanner] = useState(false);
+
+  // The channel drawer shows a window around the current channel, extended on request
+  const [channelRange, setChannelRange] = useState({ start: 0, end: 0 });
+  useEffect(() => {
+    if (drawer !== 'channels') return;
+    const current = Math.max(0, liveChannels.findIndex((c) => c.id === item.id));
+    setChannelRange({
+      start: Math.max(0, current - CHANNEL_PAGE),
+      end: current + CHANNEL_PAGE + 1,
+    });
+  }, [drawer, liveChannels, item.id]);
 
   const scheduleOsdHide = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -888,11 +901,24 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {liveChannels.slice(0, 100).map((ch) => (
+            {channelRange.start > 0 && (
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost btn-sm"
+                onClick={() =>
+                  setChannelRange((r) => ({ ...r, start: Math.max(0, r.start - CHANNEL_PAGE) }))
+                }
+              >
+                Önceki kanallar
+              </button>
+            )}
+            {liveChannels.slice(channelRange.start, channelRange.end).map((ch) => (
               <button
                 key={ch.id}
                 type="button"
                 data-focusable="true"
+                autoFocus={ch.id === item.id}
                 className={`track-option ${ch.id === item.id ? 'active' : ''}`}
                 onClick={() => {
                   onSwitchLiveChannel?.(ch);
@@ -905,6 +931,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 {ch.id === item.id && <Check size={16} color="#ff2a3c" />}
               </button>
             ))}
+            {channelRange.end < liveChannels.length && (
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setChannelRange((r) => ({ ...r, end: r.end + CHANNEL_PAGE }))}
+              >
+                Sonraki kanallar
+              </button>
+            )}
           </div>
         </div>
       )}

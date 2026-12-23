@@ -15,6 +15,8 @@ import {
   fetchVodDetail,
 } from '../services/xtreamApi';
 import { buildEpisodePlayable, episodeKey } from '../services/episodes';
+import { backgroundImage } from './imageUrl';
+import { SmartImage } from './SmartImage';
 
 interface DetailModalProps {
   account: IptvAccount;
@@ -84,13 +86,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   }, [account, movie, series, useDevProxy]);
 
   const title = movieInfo?.name || seriesDetail?.info.name || series?.name || '';
-  const backdrop =
-    movieInfo?.backdrop ||
-    movieInfo?.streamIcon ||
-    seriesDetail?.info.backdrop ||
-    seriesDetail?.info.cover ||
-    series?.backdrop ||
-    series?.cover;
+  const heroImage = backgroundImage(
+    movieInfo?.backdrop,
+    movieInfo?.streamIcon,
+    seriesDetail?.info.backdrop,
+    seriesDetail?.info.cover,
+    series?.backdrop,
+    series?.cover
+  );
   const poster = movieInfo?.streamIcon || seriesDetail?.info.cover || series?.cover;
   const plot = movieInfo?.plot || seriesDetail?.info.plot || series?.plot;
   const rating = movieInfo?.rating || seriesDetail?.info.rating || series?.rating;
@@ -159,27 +162,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         <div
           className="modal-hero"
           style={{
-            backgroundImage: backdrop ? `url("${backdrop}")` : undefined,
+            backgroundImage: heroImage,
             backgroundColor: '#141724',
           }}
         >
           <div className="modal-hero-scrim" />
-          {poster && (
-            <img
-              src={poster}
-              alt={title}
-              style={{
-                width: 170,
-                height: 250,
-                objectFit: 'cover',
-                borderRadius: 14,
-                position: 'relative',
-                zIndex: 2,
-                boxShadow: '0 16px 40px rgba(0,0,0,0.75)',
-                border: '1px solid rgba(255,255,255,0.14)',
-              }}
-            />
-          )}
+          <SmartImage
+            src={poster}
+            altSrc={movie?.streamIcon || series?.cover}
+            title={title}
+            style={{
+              width: 170,
+              height: 250,
+              flexShrink: 0,
+              objectFit: 'cover',
+              borderRadius: 14,
+              position: 'relative',
+              zIndex: 2,
+              boxShadow: '0 16px 40px rgba(0,0,0,0.75)',
+              border: '1px solid rgba(255,255,255,0.14)',
+            }}
+          />
           <div style={{ position: 'relative', zIndex: 2, flex: 1 }}>
             <div className="hero-badges">
               <span className="badge badge-accent">{movieInfo ? 'FİLM' : 'DİZİ'}</span>
@@ -330,21 +333,25 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       onClick={() => playEpisode(ep)}
                     >
                       <div style={{ position: 'relative' }}>
-                        {ep.cover ? (
-                          <img src={ep.cover} alt={ep.title} className="episode-thumb" loading="lazy" />
-                        ) : (
-                          <div
-                            className="episode-thumb"
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontWeight: 700,
-                            }}
-                          >
-                            B{ep.episodeNum}
-                          </div>
-                        )}
+                        <SmartImage
+                          src={ep.cover}
+                          title={ep.title}
+                          size="w300"
+                          className="episode-thumb"
+                          fallback={
+                            <div
+                              className="episode-thumb"
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 700,
+                              }}
+                            >
+                              B{ep.episodeNum}
+                            </div>
+                          }
+                        />
                         {pct > 2 && !prog?.completed && (
                           <div className="progress-track" style={{ borderRadius: 4 }}>
                             <div className="progress-fill" style={{ width: `${pct}%` }} />

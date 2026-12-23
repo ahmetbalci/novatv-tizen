@@ -10,6 +10,8 @@ import type {
   VodMovie,
   WatchProgress,
 } from '../types/iptv';
+import { backgroundImage } from './imageUrl';
+import { SmartImage } from './SmartImage';
 
 interface HomeViewProps {
   catalog: CatalogBundle;
@@ -69,11 +71,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div
             className="hero-bg"
             style={{
-              backgroundImage: `url("${
-                hero.kind === 'movie'
-                  ? hero.item.backdrop || hero.item.streamIcon
-                  : hero.item.backdrop || hero.item.cover
-              }")`,
+              backgroundImage: backgroundImage(
+                hero.item.backdrop,
+                hero.kind === 'movie' ? hero.item.streamIcon : hero.item.cover
+              ),
             }}
           />
           <div className="hero-scrim" />
@@ -174,15 +175,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     }
                   >
                     <div className="wide-thumb">
-                      {entry.item.backdrop || entry.item.poster ? (
-                        <img
-                          src={entry.item.backdrop || entry.item.poster}
-                          alt={entry.item.title}
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div className="poster-fallback">{entry.item.title}</div>
-                      )}
+                      <SmartImage
+                        src={entry.item.backdrop}
+                        altSrc={entry.item.poster}
+                        title={entry.item.title}
+                        size="w500"
+                        contain={entry.item.kind === 'live'}
+                      />
                       <span className="poster-kind-badge">
                         {entry.item.kind === 'series' && entry.item.seasonNum
                           ? `S${entry.item.seasonNum} B${entry.item.episodeNum}`
@@ -235,11 +234,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   }}
                 >
                   <div className="poster-thumb">
-                    {fav.poster ? (
-                      <img src={fav.poster} alt={fav.title} loading="lazy" />
-                    ) : (
-                      <div className="poster-fallback">{fav.title}</div>
-                    )}
+                    <SmartImage src={fav.poster} title={fav.title} contain={fav.kind === 'live'} />
                     <span className="poster-kind-badge">
                       {fav.kind === 'live' ? 'CANLI' : fav.kind === 'movie' ? 'FİLM' : 'DİZİ'}
                     </span>
@@ -281,11 +276,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onPlayLive(ch)}
                 >
                   <div className="wide-thumb">
-                    {ch.streamIcon ? (
-                      <img src={ch.streamIcon} alt={ch.name} loading="lazy" />
-                    ) : (
-                      <div className="poster-fallback">{ch.name}</div>
-                    )}
+                    <SmartImage src={ch.streamIcon} title={ch.name} size="w500" contain />
                     <span className="poster-kind-badge">CANLI • #{ch.num}</span>
                   </div>
                   <div className="poster-meta">
@@ -324,11 +315,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onOpenMovie(movie)}
                 >
                   <div className="poster-thumb">
-                    {movie.streamIcon ? (
-                      <img src={movie.streamIcon} alt={movie.name} loading="lazy" />
-                    ) : (
-                      <div className="poster-fallback">{movie.name}</div>
-                    )}
+                    <SmartImage src={movie.streamIcon} title={movie.name} />
                     {movie.rating && <span className="poster-rating">★ {movie.rating}</span>}
                   </div>
                   <div className="poster-meta">
@@ -369,11 +356,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onOpenSeries(ser)}
                 >
                   <div className="poster-thumb">
-                    {ser.cover ? (
-                      <img src={ser.cover} alt={ser.name} loading="lazy" />
-                    ) : (
-                      <div className="poster-fallback">{ser.name}</div>
-                    )}
+                    <SmartImage src={ser.cover} title={ser.name} />
                     {ser.rating && <span className="poster-rating">★ {ser.rating}</span>}
                   </div>
                   <div className="poster-meta">
@@ -404,15 +387,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onPlayItem(h.item)}
                 >
                   <div className="wide-thumb">
-                    {h.item.backdrop || h.item.poster ? (
-                      <img
-                        src={h.item.backdrop || h.item.poster}
-                        alt={h.item.title}
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="poster-fallback">{h.item.title}</div>
-                    )}
+                    <SmartImage
+                      src={h.item.backdrop}
+                      altSrc={h.item.poster}
+                      title={h.item.title}
+                      size="w500"
+                      contain={h.item.kind === 'live'}
+                    />
                     <span className="poster-kind-badge">
                       {h.item.kind === 'live' ? 'CANLI' : h.item.kind === 'movie' ? 'FİLM' : 'DİZİ'}
                     </span>

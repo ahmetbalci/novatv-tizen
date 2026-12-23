@@ -8,6 +8,7 @@ import type {
   VodMovie,
   WatchProgress,
 } from '../types/iptv';
+import { SmartImage } from './SmartImage';
 
 interface FavoritesViewProps {
   continueWatching: WatchProgress[];
@@ -66,11 +67,13 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                     }
                   >
                     <div className="wide-thumb">
-                      {entry.item.backdrop || entry.item.poster ? (
-                        <img src={entry.item.backdrop || entry.item.poster} alt={entry.item.title} />
-                      ) : (
-                        <div className="poster-fallback">{entry.item.title}</div>
-                      )}
+                      <SmartImage
+                        src={entry.item.backdrop}
+                        altSrc={entry.item.poster}
+                        title={entry.item.title}
+                        size="w500"
+                        contain={entry.item.kind === 'live'}
+                      />
                       <div className="progress-track">
                         <div className="progress-fill" style={{ width: `${pct}%` }} />
                       </div>
@@ -122,11 +125,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                 }}
               >
                 <div className="poster-thumb">
-                  {fav.poster ? (
-                    <img src={fav.poster} alt={fav.title} loading="lazy" />
-                  ) : (
-                    <div className="poster-fallback">{fav.title}</div>
-                  )}
+                  <SmartImage src={fav.poster} title={fav.title} contain={fav.kind === 'live'} />
                   <span className="poster-kind-badge">
                     {fav.kind === 'live' ? 'CANLI' : fav.kind === 'movie' ? 'FİLM' : 'DİZİ'}
                   </span>
@@ -161,11 +160,13 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                 onClick={() => onPlayItem(h.item)}
               >
                 <div className="wide-thumb">
-                  {h.item.backdrop || h.item.poster ? (
-                    <img src={h.item.backdrop || h.item.poster} alt={h.item.title} />
-                  ) : (
-                    <div className="poster-fallback">{h.item.title}</div>
-                  )}
+                  <SmartImage
+                    src={h.item.backdrop}
+                    altSrc={h.item.poster}
+                    title={h.item.title}
+                    size="w500"
+                    contain={h.item.kind === 'live'}
+                  />
                   <span className="poster-kind-badge">
                     {h.item.kind === 'live' ? 'CANLI' : h.item.kind === 'movie' ? 'FİLM' : 'DİZİ'}
                   </span>

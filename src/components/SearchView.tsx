@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Clapperboard, Film, Search, Tv } from 'lucide-react';
 import type { CatalogBundle, LiveChannel, SeriesItem, VodMovie } from '../types/iptv';
 import { foldText, nameMatches } from '../services/search';
+import { SmartImage } from './SmartImage';
 
 interface SearchViewProps {
   catalog: CatalogBundle;
@@ -74,11 +75,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     onClick={() => onPlayLive(ch)}
                   >
                     <div className="wide-thumb">
-                      {ch.streamIcon ? (
-                        <img src={ch.streamIcon} alt={ch.name} />
-                      ) : (
-                        <div className="poster-fallback">{ch.name}</div>
-                      )}
+                      <SmartImage src={ch.streamIcon} title={ch.name} size="w500" contain />
                       <span className="poster-kind-badge">CANLI</span>
                     </div>
                     <div className="poster-meta">
@@ -106,11 +103,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     onClick={() => onOpenMovie(m)}
                   >
                     <div className="poster-thumb">
-                      {m.streamIcon ? (
-                        <img src={m.streamIcon} alt={m.name} />
-                      ) : (
-                        <div className="poster-fallback">{m.name}</div>
-                      )}
+                      <SmartImage src={m.streamIcon} title={m.name} />
                       {m.rating && <span className="poster-rating">★ {m.rating}</span>}
                     </div>
                     <div className="poster-meta">
@@ -138,11 +131,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     onClick={() => onOpenSeries(s)}
                   >
                     <div className="poster-thumb">
-                      {s.cover ? (
-                        <img src={s.cover} alt={s.name} />
-                      ) : (
-                        <div className="poster-fallback">{s.name}</div>
-                      )}
+                      <SmartImage src={s.cover} title={s.name} />
                       {s.rating && <span className="poster-rating">★ {s.rating}</span>}
                     </div>
                     <div className="poster-meta">
