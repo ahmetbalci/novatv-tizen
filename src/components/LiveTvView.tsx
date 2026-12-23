@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Heart, Play, Radio, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
 import { fetchShortEpg } from '../services/xtreamApi';
+import { SmartImage } from './SmartImage';
 
 interface LiveTvViewProps {
   account: IptvAccount;
@@ -13,7 +14,7 @@ interface LiveTvViewProps {
   onToggleFavorite: (channel: LiveChannel) => void;
 }
 
-const PAGE_SIZE = 80;
+const BATCH_SIZE = 240;
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
   account,
@@ -27,9 +28,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
   const [selectedChannel, setSelectedChannel] = useState<LiveChannel | null>(channels[0] || null);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [renderLimit, setRenderLimit] = useState(BATCH_SIZE);
   const [epg, setEpg] = useState<EpgEntry[]>([]);
   const [epgLoading, setEpgLoading] = useState(false);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -39,13 +41,16 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       } else if (selectedCat !== 'ALL' && ch.categoryId !== selectedCat) {
         return false;
       }
-      if (q && !ch.name.toLowerCase().includes(q)) return false;
+      if (q && !ch.name.toLowerCase().includes(q) && !String(ch.num).includes(q)) return false;
       return true;
     });
   }, [channels, selectedCat, query, favoriteKeys]);
 
   useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
+    setRenderLimit(BATCH_SIZE);
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
   }, [selectedCat, query]);
 
   useEffect(() => {
@@ -73,8 +78,15 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     };
   }, [account, selectedChannel, useDevProxy]);
 
-  const visibleChannels = filtered.slice(0, visibleCount);
+  const visibleChannels = filtered.slice(0, renderLimit);
   const isFav = selectedChannel ? favoriteKeys.has(`live:${selectedChannel.id}`) : false;
+
+  const handleChannelScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 700 && renderLimit < filtered.length) {
+      setRenderLimit((prev) => Math.min(filtered.length, prev + BATCH_SIZE));
+    }
+  };
 
   return (
     <div className="page-container">
@@ -89,7 +101,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           type="text"
           data-focusable="true"
           className="search-input"
-          placeholder="Kanal ara..."
+          placeholder="Kanal adı veya numara ara..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -134,16 +146,16 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           </div>
         </div>
 
-        {/* Column 2: Channels */}
+        {/* Column 2: Channels (All loaded seamlessly without button) */}
         <div className="panel-box">
           <div className="panel-header">
-            <span>Kanallar</span>
+            <span>Kanallar ({filtered.length})</span>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               İzlemek için OK / Çift Tıkla
             </span>
           </div>
-          <div className="panel-scroll">
-            {visibleChannels.map((ch) => {
+          <div ref={listScrollRef} className="panel-scroll" onScroll={handleChannelScroll}>
+            {visibleChannels.map((ch, idx) => {
               const selected = selectedChannel?.id === ch.id;
               const fav = favoriteKeys.has(`live:${ch.id}`);
               return (
@@ -152,7 +164,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   type="button"
                   data-focusable="true"
                   className={`channel-row ${selected ? 'selected' : ''}`}
-                  onFocus={() => setSelectedChannel(ch)}
+                  onFocus={() => {
+                    setSelectedChannel(ch);
+                    if (idx >= renderLimit - 24 && renderLimit < filtered.length) {
+                      setRenderLimit((prev) => Math.min(filtered.length, prev + BATCH_SIZE));
+                    }
+                  }}
                   onClick={() => {
                     if (selected) {
                       onPlayChannel(ch, filtered);
@@ -163,16 +180,20 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onDoubleClick={() => onPlayChannel(ch, filtered)}
                 >
                   <span className="channel-num">{ch.num}</span>
-                  {ch.streamIcon ? (
-                    <img src={ch.streamIcon} alt="" className="channel-logo" loading="lazy" />
-                  ) : (
-                    <div
-                      className="channel-logo"
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      <Radio size={18} color="#6c7285" />
-                    </div>
-                  )}
+                  <SmartImage
+                    src={ch.streamIcon}
+                    alt=""
+                    variant="logo"
+                    className="channel-logo"
+                    fallback={
+                      <div
+                        className="channel-logo"
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Radio size={18} color="#6c7285" />
+                      </div>
+                    }
+                  />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
@@ -193,18 +214,6 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 </button>
               );
             })}
-
-            {visibleCount < filtered.length && (
-              <button
-                type="button"
-                data-focusable="true"
-                className="btn btn-ghost"
-                style={{ marginTop: 8 }}
-                onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
-              >
-                Daha Fazla Kanal Göster ({filtered.length - visibleCount} kaldı)
-              </button>
-            )}
 
             {filtered.length === 0 && (
               <div style={{ padding: 32, textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -232,15 +241,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   textAlign: 'center',
                 }}
               >
-                {selectedChannel.streamIcon ? (
-                  <img
-                    src={selectedChannel.streamIcon}
-                    alt={selectedChannel.name}
-                    style={{ maxHeight: 84, maxWidth: 180, objectFit: 'contain' }}
-                  />
-                ) : (
-                  <Tv size={48} color="#ff2a3c" />
-                )}
+                <SmartImage
+                  src={selectedChannel.streamIcon}
+                  alt={selectedChannel.name}
+                  variant="logo"
+                  style={{ maxHeight: 84, maxWidth: 180, objectFit: 'contain' }}
+                  fallback={<Tv size={48} color="#ff2a3c" />}
+                />
                 <div style={{ fontSize: 20, fontWeight: 800 }}>{selectedChannel.name}</div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                   Kanal #{selectedChannel.num} • {selectedChannel.categoryName || 'Canlı TV'}

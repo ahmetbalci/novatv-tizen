@@ -4,12 +4,14 @@ import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
 
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, rejectUnauthorized: false });
+
 /**
  * Local Dev Proxy Plugin for PC Browser Testing:
  * On Samsung Tizen TV, config.xml grants unrestricted network access (no CORS).
- * On PC browsers during development, IPTV providers rarely send CORS headers.
- * This middleware proxies /__iptv_proxy?url=<encoded> cleanly (including redirects,
- * Range requests for MP4/MKV seeking, and streaming chunks for live .ts/.m3u8).
+ * On PC browsers during development, IPTV providers rarely send CORS headers and
+ * often use self-signed SSL certs or hotlink checks on port :8080.
  */
 function iptvDevProxyPlugin(): Plugin {
   return {
@@ -41,9 +43,11 @@ function iptvDevProxyPlugin(): Plugin {
             return;
           }
 
-          const client = targetUrl.protocol === 'https:' ? https : http;
+          const isHttps = targetUrl.protocol === 'https:';
+          const client = isHttps ? https : http;
           const headers: Record<string, string> = {
-            'User-Agent': 'NovaTV-Tizen/1.0 (Samsung Tizen 8.0)',
+            'User-Agent':
+              'Mozilla/5.0 (SMART-TV; LINUX; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) 108.0.5359.125/8.0 TV Safari/537.36',
             Accept: '*/*',
           };
 
@@ -56,7 +60,9 @@ function iptvDevProxyPlugin(): Plugin {
             {
               method: req.method || 'GET',
               headers,
+              agent: isHttps ? httpsAgent : httpAgent,
               rejectUnauthorized: false,
+              timeout: 15000,
             },
             (upRes) => {
               const status = upRes.statusCode || 502;
@@ -76,6 +82,9 @@ function iptvDevProxyPlugin(): Plugin {
                 targetUrl.pathname.toLowerCase().endsWith('.m3u8') ||
                 contentType.includes('mpegurl') ||
                 contentType.includes('vnd.apple.mpegurl');
+              const isImage =
+                contentType.startsWith('image/') ||
+                /\.(jpe?g|png|webp|gif|svg|avif)(\?|$)/i.test(targetUrl.pathname);
 
               res.setHeader('Access-Control-Allow-Origin', '*');
               res.setHeader('Access-Control-Allow-Headers', '*');
@@ -86,7 +95,6 @@ function iptvDevProxyPlugin(): Plugin {
                 upRes.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
                 upRes.on('end', () => {
                   const body = Buffer.concat(chunks).toString('utf8');
-                  // Rewrite relative & absolute segment URLs inside HLS playlists so hls.js fetches them through the proxy
                   const rewritten = body
                     .split('\n')
                     .map((line) => {
@@ -116,7 +124,8 @@ function iptvDevProxyPlugin(): Plugin {
                 'content-length',
                 'content-range',
                 'accept-ranges',
-                'cache-control',
+                'etag',
+                'last-modified',
               ];
               for (const key of passHeaders) {
                 const val = upRes.headers[key];
@@ -125,12 +134,22 @@ function iptvDevProxyPlugin(): Plugin {
                 }
               }
 
+              if (isImage && status >= 200 && status < 300) {
+                res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+              } else if (upRes.headers['cache-control']) {
+                res.setHeader('Cache-Control', upRes.headers['cache-control']);
+              }
+
               upRes.pipe(res);
               req.on('close', () => {
                 upstream.destroy();
               });
             }
           );
+
+          upstream.on('timeout', () => {
+            upstream.destroy(new Error('Upstream request timeout'));
+          });
 
           upstream.on('error', (err) => {
             if (!res.headersSent) {

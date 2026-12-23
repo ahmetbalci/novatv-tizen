@@ -10,7 +10,12 @@ import type {
   VodMovie,
   XtreamAuthInfo,
 } from '../types/iptv';
-import { decodeBase64Utf8, normalizeServerUrl, resolveNetworkUrl } from './urlParser';
+import {
+  decodeBase64Utf8,
+  normalizeImageUrl,
+  normalizeServerUrl,
+  resolveNetworkUrl,
+} from './urlParser';
 import { parseM3uPlaylist } from './m3uParser';
 import { getDemoCatalog, getDemoSeriesDetail } from './demoData';
 
@@ -35,7 +40,10 @@ interface RawXtreamVod {
   stream_icon?: string;
   rating?: string | number;
   rating_5based?: number;
-  added?: string;
+  added?: string | number;
+  year?: string | number;
+  releaseDate?: string;
+  release_date?: string;
   category_id?: string | number;
   container_extension?: string;
 }
@@ -157,10 +165,41 @@ function mapCategories(raw: RawXtreamCategory[] | unknown): Category[] {
   }));
 }
 
-function extractBackdrop(bp?: string[] | string): string | undefined {
+function extractBackdrop(bp?: string[] | string, serverBaseUrl?: string): string | undefined {
   if (!bp) return undefined;
-  if (Array.isArray(bp)) return bp.find((item) => typeof item === 'string' && item.startsWith('http'));
-  return typeof bp === 'string' && bp.startsWith('http') ? bp : undefined;
+  if (Array.isArray(bp)) {
+    const found = bp.find((item) => typeof item === 'string' && item.trim().length > 4);
+    return found ? normalizeImageUrl(found, serverBaseUrl, 'backdrop') : undefined;
+  }
+  return typeof bp === 'string' && bp.trim().length > 4
+    ? normalizeImageUrl(bp, serverBaseUrl, 'backdrop')
+    : undefined;
+}
+
+function parseTimestamp(raw?: string | number): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 0) return num;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : 0;
+}
+
+function parseRatingNum(rating?: string | number, rating5?: number): { str?: string; num: number } {
+  const n = Number(rating);
+  if (Number.isFinite(n) && n > 0) {
+    return { str: n.toFixed(1), num: n };
+  }
+  if (rating5 && Number.isFinite(rating5) && rating5 > 0) {
+    const scaled = rating5 * 2;
+    return { str: scaled.toFixed(1), num: scaled };
+  }
+  return { str: undefined, num: 0 };
+}
+
+function extractYearFromText(text?: string): string | undefined {
+  if (!text) return undefined;
+  const m = text.match(/\b(19\d\d|20\d\d)\b/);
+  return m ? m[1] : undefined;
 }
 
 export async function loadCatalogForAccount(
@@ -231,7 +270,7 @@ export async function loadCatalogForAccount(
             id: String(ch.stream_id ?? idx + 1),
             num: Number(ch.num ?? idx + 1),
             name: ch.name || `Kanal ${idx + 1}`,
-            streamIcon: ch.stream_icon || '',
+            streamIcon: normalizeImageUrl(ch.stream_icon, account.serverUrl, 'logo'),
             categoryId: String(ch.category_id ?? ''),
             categoryName: liveCatById.get(String(ch.category_id ?? '')),
             epgChannelId: ch.epg_channel_id || undefined,
@@ -241,37 +280,52 @@ export async function loadCatalogForAccount(
       const vodMovies: VodMovie[] = Array.isArray(vodRaw)
         ? vodRaw.map((m, idx) => {
             const name = m.name || `Film ${idx + 1}`;
-            const yearMatch = name.match(/\((19\d\d|20\d\d)\)/);
+            const year =
+              extractYearFromText(String(m.year || '')) ||
+              extractYearFromText(m.releaseDate || m.release_date) ||
+              extractYearFromText(name);
+            const ratingParsed = parseRatingNum(m.rating, m.rating_5based);
             return {
               id: String(m.stream_id ?? idx + 1),
               name,
-              streamIcon: m.stream_icon || '',
+              streamIcon: normalizeImageUrl(m.stream_icon, account.serverUrl, 'poster'),
               categoryId: String(m.category_id ?? ''),
               categoryName: vodCatById.get(String(m.category_id ?? '')),
               containerExtension: m.container_extension || 'mp4',
-              rating: m.rating ? String(m.rating) : undefined,
-              year: yearMatch ? yearMatch[1] : undefined,
-              added: m.added,
+              rating: ratingParsed.str,
+              ratingNum: ratingParsed.num,
+              year,
+              added: m.added !== undefined ? String(m.added) : undefined,
+              addedTimestamp: parseTimestamp(m.added),
             };
           })
         : [];
 
       const seriesList: SeriesItem[] = Array.isArray(seriesRaw)
-        ? seriesRaw.map((s, idx) => ({
-            id: String(s.series_id ?? idx + 1),
-            name: s.name || `Dizi ${idx + 1}`,
-            cover: s.cover || '',
-            backdrop: extractBackdrop(s.backdrop_path),
-            categoryId: String(s.category_id ?? ''),
-            categoryName: serCatById.get(String(s.category_id ?? '')),
-            rating: s.rating ? String(s.rating) : undefined,
-            releaseDate: s.releaseDate || s.release_date,
-            plot: s.plot,
-            cast: s.cast,
-            director: s.director,
-            genre: s.genre,
-            lastModified: s.last_modified,
-          }))
+        ? seriesRaw.map((s, idx) => {
+            const name = s.name || `Dizi ${idx + 1}`;
+            const rel = s.releaseDate || s.release_date;
+            const year = extractYearFromText(rel) || extractYearFromText(name);
+            const ratingParsed = parseRatingNum(s.rating);
+            return {
+              id: String(s.series_id ?? idx + 1),
+              name,
+              cover: normalizeImageUrl(s.cover, account.serverUrl, 'poster'),
+              backdrop: extractBackdrop(s.backdrop_path, account.serverUrl),
+              categoryId: String(s.category_id ?? ''),
+              categoryName: serCatById.get(String(s.category_id ?? '')),
+              rating: ratingParsed.str,
+              ratingNum: ratingParsed.num,
+              releaseDate: rel,
+              year,
+              plot: s.plot,
+              cast: s.cast,
+              director: s.director,
+              genre: s.genre,
+              lastModified: s.last_modified,
+              addedTimestamp: parseTimestamp(s.last_modified) || parseTimestamp(rel),
+            };
+          })
         : [];
 
       return {
@@ -341,8 +395,9 @@ export async function fetchVodDetail(
     const info = data?.info;
     return {
       ...movie,
-      streamIcon: info?.movie_image || movie.streamIcon,
-      backdrop: extractBackdrop(info?.backdrop_path) || movie.backdrop,
+      streamIcon:
+        normalizeImageUrl(info?.movie_image, account.serverUrl, 'poster') || movie.streamIcon,
+      backdrop: extractBackdrop(info?.backdrop_path, account.serverUrl) || movie.backdrop,
       plot: info?.plot || info?.description || movie.plot,
       cast: info?.cast || info?.actors || movie.cast,
       director: info?.director || movie.director,
@@ -392,8 +447,8 @@ export async function fetchSeriesDetail(
 
   const mergedInfo: SeriesItem = {
     ...series,
-    cover: data?.info?.cover || series.cover,
-    backdrop: extractBackdrop(data?.info?.backdrop_path) || series.backdrop,
+    cover: normalizeImageUrl(data?.info?.cover, account.serverUrl, 'poster') || series.cover,
+    backdrop: extractBackdrop(data?.info?.backdrop_path, account.serverUrl) || series.backdrop,
     plot: data?.info?.plot || series.plot,
     cast: data?.info?.cast || series.cast,
     director: data?.info?.director || series.director,
@@ -419,7 +474,10 @@ export async function fetchSeriesDetail(
         plot: ep.info?.plot,
         duration: ep.info?.duration,
         durationSecs: ep.info?.duration_secs,
-        cover: ep.info?.movie_image || mergedInfo.backdrop || mergedInfo.cover,
+        cover:
+          normalizeImageUrl(ep.info?.movie_image, account.serverUrl, 'backdrop') ||
+          mergedInfo.backdrop ||
+          mergedInfo.cover,
         rating: ep.info?.rating ? String(ep.info.rating) : undefined,
       }));
     }

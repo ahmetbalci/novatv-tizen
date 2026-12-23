@@ -50,6 +50,7 @@ export interface VodMovie {
   categoryName?: string;
   containerExtension: string;
   rating?: string;
+  ratingNum?: number;
   year?: string;
   plot?: string;
   cast?: string;
@@ -57,6 +58,7 @@ export interface VodMovie {
   genre?: string;
   duration?: string;
   added?: string;
+  addedTimestamp?: number;
   streamUrl?: string;
 }
 
@@ -68,12 +70,15 @@ export interface SeriesItem {
   categoryId: string;
   categoryName?: string;
   rating?: string;
+  ratingNum?: number;
   releaseDate?: string;
+  year?: string;
   plot?: string;
   cast?: string;
   director?: string;
   genre?: string;
   lastModified?: string;
+  addedTimestamp?: number;
 }
 
 export interface SeriesEpisode {

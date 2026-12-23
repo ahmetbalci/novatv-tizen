@@ -15,6 +15,7 @@ import {
   fetchSeriesDetail,
   fetchVodDetail,
 } from '../services/xtreamApi';
+import { SmartImage } from './SmartImage';
 
 interface DetailModalProps {
   account: IptvAccount;
@@ -196,18 +197,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           <X size={20} />
         </button>
 
-        <div
-          className="modal-hero"
-          style={{
-            backgroundImage: backdrop ? `url("${backdrop}")` : undefined,
-            backgroundColor: '#141724',
-          }}
-        >
+        <div className="modal-hero" style={{ backgroundColor: '#141724', overflow: 'hidden' }}>
+          <SmartImage
+            src={backdrop}
+            alt={title}
+            variant="backdrop"
+            className="hero-bg-img"
+            fallback={null}
+          />
           <div className="modal-hero-scrim" />
           {poster && (
-            <img
+            <SmartImage
               src={poster}
               alt={title}
+              variant="poster"
               style={{
                 width: 170,
                 height: 250,
@@ -218,6 +221,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 boxShadow: '0 16px 40px rgba(0,0,0,0.75)',
                 border: '1px solid rgba(255,255,255,0.14)',
               }}
+              fallback={null}
             />
           )}
           <div style={{ position: 'relative', zIndex: 2, flex: 1 }}>
@@ -370,21 +374,25 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       onClick={() => onPlay(buildEpisodePlayable(ep, seasonEpisodes, idx))}
                     >
                       <div style={{ position: 'relative' }}>
-                        {ep.cover ? (
-                          <img src={ep.cover} alt={ep.title} className="episode-thumb" loading="lazy" />
-                        ) : (
-                          <div
-                            className="episode-thumb"
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontWeight: 700,
-                            }}
-                          >
-                            B{ep.episodeNum}
-                          </div>
-                        )}
+                        <SmartImage
+                          src={ep.cover}
+                          alt={ep.title}
+                          variant="backdrop"
+                          className="episode-thumb"
+                          fallback={
+                            <div
+                              className="episode-thumb"
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 700,
+                              }}
+                            >
+                              B{ep.episodeNum}
+                            </div>
+                          }
+                        />
                         {pct > 2 && !prog?.completed && (
                           <div className="progress-track" style={{ borderRadius: 4 }}>
                             <div className="progress-fill" style={{ width: `${pct}%` }} />

@@ -23,6 +23,82 @@ export function normalizeServerUrl(raw: string): string {
 }
 
 /**
+ * Normalizes raw poster/logo/backdrop URLs returned by Xtream/M3U providers:
+ * - Rejects junk placeholders ("null", "none", "n/a")
+ * - Resolves relative paths ("/images/foo.jpg") against the IPTV server base URL
+ * - Upgrades http://image.tmdb.org to https://image.tmdb.org
+ * - Optimizes TMDB /t/p/original/ -> /t/p/w342/ (poster) or /t/p/w1280/ (backdrop) for 15x faster loading
+ */
+export function normalizeImageUrl(
+  rawUrl?: string,
+  serverBaseUrl?: string,
+  variant: 'poster' | 'backdrop' | 'logo' = 'poster'
+): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  let trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+
+  const low = trimmed.toLowerCase();
+  if (low === 'null' || low === 'none' || low === 'n/a' || low === 'undefined') {
+    return '';
+  }
+
+  // Handle protocol-relative URLs
+  if (trimmed.startsWith('//')) {
+    trimmed = `https:${trimmed}`;
+  } else if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('data:') && !trimmed.startsWith('blob:')) {
+    if (serverBaseUrl) {
+      const base = normalizeServerUrl(serverBaseUrl);
+      trimmed = trimmed.startsWith('/') ? `${base}${trimmed}` : `${base}/${trimmed}`;
+    } else {
+      return '';
+    }
+  }
+
+  // Speed up TMDB images dramatically by requesting appropriately sized thumbnails instead of 5MB originals
+  if (/image\.tmdb\.org\/t\/p\//i.test(trimmed)) {
+    trimmed = trimmed.replace(/^http:\/\//i, 'https://');
+    if (variant === 'poster') {
+      trimmed = trimmed.replace(/\/t\/p\/(original|w1280|w780)\//i, '/t/p/w342/');
+    } else if (variant === 'backdrop') {
+      trimmed = trimmed.replace(/\/t\/p\/original\//i, '/t/p/w1280/');
+    } else {
+      trimmed = trimmed.replace(/\/t\/p\/(original|w1280|w780|w500)\//i, '/t/p/w185/');
+    }
+  }
+
+  return trimmed;
+}
+
+/**
+ * Decides whether an image should immediately route through Vite's local dev proxy on PC
+ * (e.g. non-standard ports like :8080/:8000/:25461, self-signed IPTV hosts, or plain HTTP).
+ * Public HTTPS CDNs like TMDB & Unsplash load directly first, with automatic proxy fallback on error!
+ */
+export function shouldPreferProxyForImage(url: string): boolean {
+  if (!url || isTizenRuntime() || !import.meta.env.DEV) return false;
+  if (url.startsWith('/') || url.startsWith('data:') || url.startsWith('blob:')) return false;
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (
+      host.includes('tmdb.org') ||
+      host.includes('unsplash.com') ||
+      host.includes('googleusercontent.com') ||
+      host.includes('wikimedia.org')
+    ) {
+      return false;
+    }
+    // IPTV servers often use custom ports (:8080, :2086, etc.) or HTTP or self-signed TLS
+    if (u.port && u.port !== '443' && u.port !== '80') return true;
+    if (u.protocol === 'http:') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Parses either:
  * 1) Xtream M3U Plus URL:
  *    https://vip.realxiptv.xyz:8080/get.php?username=XXX&password=YYY&type=m3u_plus&output=ts
