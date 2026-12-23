@@ -8,6 +8,7 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
+::-webkit-scrollbar { display: none; }
 html, body { height: 100%; margin: 0; }
 body {
   display: flex;
@@ -105,12 +106,17 @@ input:not([type='range']) {
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #idle { margin-bottom: 8px; }
 
+/* The whole remote fits on one screen: the arrow keys take the space that is left */
+#remote { display: flex; flex-direction: column; }
 .pad {
+  flex: 1 0 160px;
   display: grid;
-  grid-template: repeat(3, 64px) 52px / repeat(3, 1fr);
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
   gap: 8px;
-  max-width: 340px;
-  margin: 24px auto 0;
+  width: 100%;
+  max-width: 420px;
+  max-height: 380px;
+  margin: 16px auto 0;
 }
 .pad button { min-height: 0; }
 .pad [data-key='UP'] { grid-area: 1 / 2; }
@@ -118,7 +124,16 @@ input:not([type='range']) {
 .pad [data-key='ENTER'] { grid-area: 2 / 2; }
 .pad [data-key='RIGHT'] { grid-area: 2 / 3; }
 .pad [data-key='DOWN'] { grid-area: 3 / 2; }
-.pad [data-key='BACK'] { grid-area: 4 / 1 / 5 / 4; }
+.pad [data-key='BACK'] { grid-area: 3 / 1; }
+
+@media (max-height: 700px) {
+  .now { margin-bottom: 6px; }
+  .now img { width: 52px; height: 74px; }
+  .transport { margin: 8px 0; }
+  .transport button { min-height: 48px; }
+  .actions button { min-height: 44px; }
+  .pad { margin-top: 12px; }
+}
 
 nav { padding: 8px 16px 10px; border-top: 1px solid var(--line); }
 #mini {
