@@ -28,7 +28,7 @@ import type {
 } from '../player/types';
 import { isTizenRuntime } from '../services/urlParser';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
-import { SmartImage } from './SmartImage';
+import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 
 interface VideoPlayerOverlayProps {
   item: PlayableItem;
@@ -1125,23 +1125,15 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 >
                   <SmartImage
                     src={ch.streamIcon}
-                    alt=""
+                    alt={ch.name}
                     variant="logo"
                     className="channel-logo"
                     style={{ width: 40, height: 28 }}
                     fallback={
-                      <div
-                        className="channel-logo"
-                        style={{
-                          width: 40,
-                          height: 28,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <Radio size={14} color="#6c7285" />
-                      </div>
+                      <ChannelBadgeFallback
+                        name={ch.name}
+                        style={{ width: 40, height: 28, fontSize: 9 }}
+                      />
                     }
                   />
                   <span

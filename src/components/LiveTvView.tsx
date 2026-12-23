@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Heart, Play, Radio, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
 import { fetchShortEpg } from '../services/xtreamApi';
-import { SmartImage } from './SmartImage';
+import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 
 interface LiveTvViewProps {
   account: IptvAccount;
@@ -14,7 +14,7 @@ interface LiveTvViewProps {
   onToggleFavorite: (channel: LiveChannel) => void;
 }
 
-const BATCH_SIZE = 240;
+const BATCH_SIZE = 70;
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
   account,
@@ -182,17 +182,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   <span className="channel-num">{ch.num}</span>
                   <SmartImage
                     src={ch.streamIcon}
-                    alt=""
+                    alt={ch.name}
                     variant="logo"
                     className="channel-logo"
-                    fallback={
-                      <div
-                        className="channel-logo"
-                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                      >
-                        <Radio size={18} color="#6c7285" />
-                      </div>
-                    }
+                    fallback={<ChannelBadgeFallback name={ch.name} />}
                   />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
@@ -246,7 +239,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   alt={selectedChannel.name}
                   variant="logo"
                   style={{ maxHeight: 84, maxWidth: 180, objectFit: 'contain' }}
-                  fallback={<Tv size={48} color="#ff2a3c" />}
+                  fallback={
+                    <ChannelBadgeFallback
+                      name={selectedChannel.name}
+                      style={{ width: 92, height: 60, fontSize: 16, borderRadius: 12 }}
+                    />
+                  }
                 />
                 <div style={{ fontSize: 20, fontWeight: 800 }}>{selectedChannel.name}</div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>

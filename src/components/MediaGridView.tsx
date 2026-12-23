@@ -23,7 +23,7 @@ type SortKey =
 
 type QuickFilter = 'all' | 'recent' | 'high_rating' | 'uhd';
 
-const BATCH_SIZE = 240;
+const BATCH_SIZE = 64;
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: 'date_desc', label: 'Tarihe Göre (En Yeni)' },

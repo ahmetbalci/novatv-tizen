@@ -71,31 +71,29 @@ export function normalizeImageUrl(
 }
 
 /**
- * Decides whether an image should immediately route through Vite's local dev proxy on PC
- * (e.g. non-standard ports like :8080/:8000/:25461, self-signed IPTV hosts, or plain HTTP).
- * Public HTTPS CDNs like TMDB & Unsplash load directly first, with automatic proxy fallback on error!
+ * Only route images through Vite's local dev proxy upfront if they are HTTPS on a
+ * custom non-443 port (where IPTV servers typically have self-signed certs).
+ * Standard HTTPS and HTTP images load DIRECTLY in Chrome first (zero localhost 6-socket bottleneck!)
+ * and automatically fall back to the proxy only if direct loading fails.
  */
 export function shouldPreferProxyForImage(url: string): boolean {
   if (!url || isTizenRuntime() || !import.meta.env.DEV) return false;
   if (url.startsWith('/') || url.startsWith('data:') || url.startsWith('blob:')) return false;
   try {
     const u = new URL(url);
-    const host = u.hostname.toLowerCase();
-    if (
-      host.includes('tmdb.org') ||
-      host.includes('unsplash.com') ||
-      host.includes('googleusercontent.com') ||
-      host.includes('wikimedia.org')
-    ) {
-      return false;
+    if (u.protocol === 'https:' && u.port && u.port !== '443') {
+      return true;
     }
-    // IPTV servers often use custom ports (:8080, :2086, etc.) or HTTP or self-signed TLS
-    if (u.port && u.port !== '443' && u.port !== '80') return true;
-    if (u.protocol === 'http:') return true;
     return false;
   } catch {
     return false;
   }
+}
+
+export function resolveImageProxyUrl(url: string): string {
+  if (!url || isTizenRuntime() || !import.meta.env.DEV) return url;
+  if (url.startsWith('/') || url.startsWith('blob:') || url.startsWith('data:')) return url;
+  return `/__iptv_proxy?kind=img&url=${encodeURIComponent(url)}`;
 }
 
 /**
