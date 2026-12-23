@@ -1,4 +1,4 @@
-name: Deploy NovaTV OTA to GitHub Pages
+name: Deploy NovaTV OTA & Android Remote APK
 
 on:
   push:
@@ -27,11 +27,73 @@ jobs:
           node-version: "22"
           cache: "npm"
 
+      - name: Setup JDK 17 for Android Remote APK
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
       - name: Install dependencies
         run: npm ci
 
-      - name: Build app and generate OTA manifest
+      - name: Build TV app and generate OTA manifest
         run: npm run build:ota
+
+      - name: Build Android Phone Remote APK (NovaTV-Kumanda.apk)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT_DIR="$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)"
+          PLAT_JAR="$(ls -d "$SDK"/platforms/android-*/android.jar | sort -V | tail -n 1)"
+          echo "Using build-tools: $BT_DIR"
+          echo "Using platform: $PLAT_JAR"
+
+          SRC="android/src"
+          OUT="android/build"
+          rm -rf "$OUT"
+          mkdir -p "$OUT/classes" "$OUT/dex"
+
+          "$BT_DIR/aapt2" compile --dir "$SRC/res" -o "$OUT/res.zip"
+          "$BT_DIR/aapt2" link -I "$PLAT_JAR" \
+            --manifest "$SRC/AndroidManifest.xml" \
+            -A "$SRC/assets" \
+            -o "$OUT/base.apk" "$OUT/res.zip"
+
+          mapfile -t JAVA_FILES < <(find "$SRC/local" -name '*.java')
+          EXTRA_CP=()
+          if [ -f "$BT_DIR/core-lambda-stubs.jar" ]; then
+            EXTRA_CP=(-classpath "$BT_DIR/core-lambda-stubs.jar")
+          fi
+          javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
+            -bootclasspath "$PLAT_JAR" \
+            "${EXTRA_CP[@]}" \
+            -d "$OUT/classes" "${JAVA_FILES[@]}"
+
+          mapfile -t CLASS_FILES < <(find "$OUT/classes" -name '*.class')
+          "$BT_DIR/d8" --release --min-api 26 --lib "$PLAT_JAR" --output "$OUT/dex" "${CLASS_FILES[@]}"
+
+          zip -j "$OUT/base.apk" "$OUT/dex/classes.dex"
+          "$BT_DIR/zipalign" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
+
+          keytool -genkeypair -keystore "$OUT/novatv.keystore" \
+            -storepass android -keypass android -alias novatv \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=NovaTV Kumanda"
+
+          "$BT_DIR/apksigner" sign --ks "$OUT/novatv.keystore" \
+            --ks-pass pass:android \
+            --out "$OUT/NovaTV-Kumanda.apk" "$OUT/aligned.apk"
+          "$BT_DIR/apksigner" verify "$OUT/NovaTV-Kumanda.apk"
+
+          cp "$OUT/NovaTV-Kumanda.apk" "dist/NovaTV-Kumanda.apk"
+          ls -lh dist/NovaTV-Kumanda.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaTV-Kumanda-APK
+          path: dist/NovaTV-Kumanda.apk
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
