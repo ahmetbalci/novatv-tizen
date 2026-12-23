@@ -27,23 +27,7 @@ winget install --id Gyan.FFmpeg -e
 
 ## Telefon Kumandası (Android)
 
-`android/` klasöründeki uygulama aynı Wi-Fi ağındaki TV'yi yönetir: telefon klavyesiyle arama, film/dizi/kanal başlatma, sarma, dublaj, altyazı ve yön tuşları.
-
-1. APK'yı telefona kur ve aç.
-2. TV'de **Hesaplar & Ayarlar > Telefon Kumandası**'nı **Açık** yap.
-3. TV'de görünen 6 haneli kodu telefona gir. Kod yalnızca ilk seferde sorulur.
-
-TV uygulamaları dışarıdan bağlantı kabul edemediği için telefon 8975 numaralı portta bekler, TV ona bağlanır. Bağlantı şifresizdir, yalnızca güvendiğin ev ağında kullan. IPTV hesap bilgileri telefona gönderilmez.
-
-APK'yı derlemek için JDK 17 ile Android SDK `platforms/android-36` ve `build-tools/36.0.0` yeterlidir (varsayılan yer: `%USERPROFILE%\android-tools`):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File android\build-apk.ps1
-```
-
-`android-tools\novatv-remote.keystore` dosyasını sakla: kaybolursa yeni sürümü kurmak için eskisini kaldırmak gerekir.
-
-Mesaj biçimi `src/remote/protocol.ts` dosyasındadır. `android/dev/DevServer.java` telefon ekranını PC tarayıcısında çalıştırır.
+Aynı Wi-Fi ağındaki TV'yi telefondan yönetir: arama, film/dizi/kanal başlatma, sarma, dublaj ve altyazı. Kurulum, derleme ve test durumu için [TELEFON_KUMANDASI.md](./TELEFON_KUMANDASI.md) dosyasına bak.
 
 ## Samsung TV'ye (.wgt) Yükleme
 
