@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Heart, Play, RotateCcw, Star, X } from 'lucide-react';
 import type {
   IptvAccount,
@@ -51,6 +51,43 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [seriesDetail, setSeriesDetail] = useState<SeriesDetail | null>(null);
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [loading, setLoading] = useState(true);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
+
+  // Preserve & restore exact triggering card focus when DetailModal closes
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusPrimary = () => {
+      const card = modalCardRef.current;
+      if (!card) return;
+      const primary =
+        card.querySelector<HTMLElement>('.btn-primary[data-focusable="true"]') ||
+        card.querySelector<HTMLElement>('[data-focusable="true"]');
+      primary?.focus({ preventScroll: true });
+    };
+    const raf = requestAnimationFrame(focusPrimary);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      if (previouslyFocused && previouslyFocused.isConnected) {
+        requestAnimationFrame(() => {
+          if (previouslyFocused.isConnected) {
+            previouslyFocused.focus({ preventScroll: true });
+          }
+        });
+      }
+    };
+  }, []);
+
+  // For series, once episodes finish loading and primary play button renders, focus it cleanly
+  useEffect(() => {
+    if (!loading && seriesDetail && modalCardRef.current) {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !modalCardRef.current.contains(active) || active.getAttribute('title') === 'Kapat (Geri)') {
+        const primary = modalCardRef.current.querySelector<HTMLElement>('.btn-primary[data-focusable="true"]');
+        primary?.focus({ preventScroll: true });
+      }
+    }
+  }, [loading, seriesDetail]);
 
   useEffect(() => {
     let cancelled = false;
@@ -189,7 +226,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card">
+      <div ref={modalCardRef} className="modal-card">
         <button
           type="button"
           data-focusable="true"

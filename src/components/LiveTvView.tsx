@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Heart, Play, Tv } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Heart, Play, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
 import { fetchShortEpg } from '../services/xtreamApi';
+import { mapKeyEventToAction } from '../hooks/useRemoteControl';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 import { TvSearchInput } from './TvKeyboard';
 
@@ -15,7 +16,51 @@ interface LiveTvViewProps {
   onToggleFavorite: (channel: LiveChannel) => void;
 }
 
-const BATCH_SIZE = 70;
+const PAGE_SIZE = 40;
+
+const ChannelRowButton = React.memo<{
+  ch: LiveChannel;
+  selected: boolean;
+  fav: boolean;
+  onFocusRow: (ch: LiveChannel) => void;
+  onClickRow: (ch: LiveChannel, selected: boolean) => void;
+  onPlayRow: (ch: LiveChannel) => void;
+}>(({ ch, selected, fav, onFocusRow, onClickRow, onPlayRow }) => (
+  <button
+    type="button"
+    data-focusable="true"
+    className={`channel-row ${selected ? 'selected' : ''}`}
+    onFocus={() => onFocusRow(ch)}
+    onClick={() => onClickRow(ch, selected)}
+    onDoubleClick={() => onPlayRow(ch)}
+  >
+    <span className="channel-num">{ch.num}</span>
+    <SmartImage
+      src={ch.streamIcon}
+      alt={ch.name}
+      variant="logo"
+      className="channel-logo"
+      fallback={<ChannelBadgeFallback name={ch.name} />}
+    />
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div
+        style={{
+          fontWeight: 700,
+          fontSize: 15,
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        }}
+      >
+        {ch.name}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+        {ch.categoryName || 'Canlı Yayın'}
+      </div>
+    </div>
+    {fav && <Heart size={16} color="#ff2a3c" fill="#ff2a3c" />}
+  </button>
+));
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
   account,
@@ -29,7 +74,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
   const [selectedChannel, setSelectedChannel] = useState<LiveChannel | null>(channels[0] || null);
-  const [renderLimit, setRenderLimit] = useState(BATCH_SIZE);
+  const [page, setPage] = useState(1);
   const [epg, setEpg] = useState<EpgEntry[]>([]);
   const [epgLoading, setEpgLoading] = useState(false);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -48,7 +93,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   }, [channels, selectedCat, query, favoriteKeys]);
 
   useEffect(() => {
-    setRenderLimit(BATCH_SIZE);
+    setPage(1);
     if (listScrollRef.current) {
       listScrollRef.current.scrollTop = 0;
     }
@@ -67,27 +112,84 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     }
     let cancelled = false;
     setEpgLoading(true);
-    fetchShortEpg(account, selectedChannel.id, useDevProxy, 6)
-      .then((entries) => {
-        if (!cancelled) setEpg(entries);
-      })
-      .finally(() => {
-        if (!cancelled) setEpgLoading(false);
-      });
+    const timer = setTimeout(() => {
+      fetchShortEpg(account, selectedChannel.id, useDevProxy, 6)
+        .then((entries) => {
+          if (!cancelled) setEpg(entries);
+        })
+        .finally(() => {
+          if (!cancelled) setEpgLoading(false);
+        });
+    }, 280);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [account, selectedChannel, useDevProxy]);
 
-  const visibleChannels = filtered.slice(0, renderLimit);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * PAGE_SIZE;
+  const visibleChannels = useMemo(
+    () => filtered.slice(startIdx, startIdx + PAGE_SIZE),
+    [filtered, startIdx]
+  );
   const isFav = selectedChannel ? favoriteKeys.has(`live:${selectedChannel.id}`) : false;
 
-  const handleChannelScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 700 && renderLimit < filtered.length) {
-      setRenderLimit((prev) => Math.min(filtered.length, prev + BATCH_SIZE));
-    }
-  };
+  const filteredRef = useRef(filtered);
+  filteredRef.current = filtered;
+
+  const goToPage = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(1, Math.min(totalPages, nextPage));
+      if (clamped === safePage) return;
+      setPage(clamped);
+      if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
+      requestAnimationFrame(() => {
+        const firstRow = listScrollRef.current?.querySelector<HTMLElement>('.channel-row[data-focusable="true"]');
+        firstRow?.focus({ preventScroll: true });
+      });
+    },
+    [totalPages, safePage]
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-focus-scope]')) return;
+      const action = mapKeyEventToAction(e);
+      if (action === 'CHANNEL_UP') {
+        e.preventDefault();
+        goToPage(safePage + 1);
+      } else if (action === 'CHANNEL_DOWN') {
+        e.preventDefault();
+        goToPage(safePage - 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [goToPage, safePage]);
+
+  const handleFocusRow = useCallback((ch: LiveChannel) => {
+    setSelectedChannel(ch);
+  }, []);
+
+  const handleClickRow = useCallback(
+    (ch: LiveChannel, alreadySelected: boolean) => {
+      if (alreadySelected) {
+        onPlayChannel(ch, filteredRef.current);
+      } else {
+        setSelectedChannel(ch);
+      }
+    },
+    [onPlayChannel]
+  );
+
+  const handlePlayRow = useCallback(
+    (ch: LiveChannel) => {
+      onPlayChannel(ch, filteredRef.current);
+    },
+    [onPlayChannel]
+  );
 
   return (
     <div className="page-container">
@@ -144,67 +246,79 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           </div>
         </div>
 
-        {/* Column 2: Channels (All loaded seamlessly without button) */}
+        {/* Column 2: Channels (Paged for locked 60fps performance) */}
         <div className="panel-box">
           <div className="panel-header">
-            <span>Kanallar ({filtered.length})</span>
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              İzlemek için OK / Çift Tıkla
+            <span>
+              Kanallar ({filtered.length})
+              {totalPages > 1 ? ` • S.${safePage}/${totalPages}` : ''}
             </span>
-          </div>
-          <div ref={listScrollRef} className="panel-scroll" onScroll={handleChannelScroll}>
-            {visibleChannels.map((ch, idx) => {
-              const selected = selectedChannel?.id === ch.id;
-              const fav = favoriteKeys.has(`live:${ch.id}`);
-              return (
+            {totalPages > 1 ? (
+              <div style={{ display: 'flex', gap: 6 }}>
                 <button
-                  key={ch.id}
                   type="button"
                   data-focusable="true"
-                  className={`channel-row ${selected ? 'selected' : ''}`}
-                  onFocus={() => {
-                    setSelectedChannel(ch);
-                    if (idx >= renderLimit - 24 && renderLimit < filtered.length) {
-                      setRenderLimit((prev) => Math.min(filtered.length, prev + BATCH_SIZE));
-                    }
-                  }}
-                  onClick={() => {
-                    if (selected) {
-                      onPlayChannel(ch, filtered);
-                    } else {
-                      setSelectedChannel(ch);
-                    }
-                  }}
-                  onDoubleClick={() => onPlayChannel(ch, filtered)}
+                  className="btn btn-ghost btn-sm"
+                  disabled={safePage <= 1}
+                  style={{ height: 30, padding: '0 10px', opacity: safePage <= 1 ? 0.4 : 1 }}
+                  onClick={() => goToPage(safePage - 1)}
                 >
-                  <span className="channel-num">{ch.num}</span>
-                  <SmartImage
-                    src={ch.streamIcon}
-                    alt={ch.name}
-                    variant="logo"
-                    className="channel-logo"
-                    fallback={<ChannelBadgeFallback name={ch.name} />}
-                  />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 700,
-                        fontSize: 15,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {ch.name}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {ch.categoryName || 'Canlı Yayın'}
-                    </div>
-                  </div>
-                  {fav && <Heart size={16} color="#ff2a3c" fill="#ff2a3c" />}
+                  <ChevronLeft size={14} /> Önceki
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  data-focusable="true"
+                  className="btn btn-ghost btn-sm"
+                  disabled={safePage >= totalPages}
+                  style={{ height: 30, padding: '0 10px', opacity: safePage >= totalPages ? 0.4 : 1 }}
+                  onClick={() => goToPage(safePage + 1)}
+                >
+                  Sonraki <ChevronRight size={14} />
+                </button>
+              </div>
+            ) : (
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                İzlemek için OK / Çift Tıkla
+              </span>
+            )}
+          </div>
+          <div ref={listScrollRef} className="panel-scroll">
+            {visibleChannels.map((ch) => (
+              <ChannelRowButton
+                key={ch.id}
+                ch={ch}
+                selected={selectedChannel?.id === ch.id}
+                fav={favoriteKeys.has(`live:${ch.id}`)}
+                onFocusRow={handleFocusRow}
+                onClickRow={handleClickRow}
+                onPlayRow={handlePlayRow}
+              />
+            ))}
+
+            {totalPages > 1 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '8px 4px' }}>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  className="btn btn-ghost btn-sm"
+                  disabled={safePage <= 1}
+                  style={{ opacity: safePage <= 1 ? 0.4 : 1 }}
+                  onClick={() => goToPage(safePage - 1)}
+                >
+                  <ChevronLeft size={15} /> Önceki Sayfa
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  className="btn btn-accent btn-sm"
+                  disabled={safePage >= totalPages}
+                  style={{ opacity: safePage >= totalPages ? 0.4 : 1 }}
+                  onClick={() => goToPage(safePage + 1)}
+                >
+                  Sonraki Sayfa <ChevronRight size={15} />
+                </button>
+              </div>
+            )}
 
             {filtered.length === 0 && (
               <div style={{ padding: 32, textAlign: 'center', color: 'var(--text-secondary)' }}>

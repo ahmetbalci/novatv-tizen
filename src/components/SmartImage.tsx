@@ -177,7 +177,7 @@ function buildCandidateList(
   return candidates;
 }
 
-export const SmartImage: React.FC<SmartImageProps> = ({
+export const SmartImage: React.FC<SmartImageProps> = React.memo(({
   src,
   secondarySrc,
   onRecoverSrc,
@@ -191,6 +191,9 @@ export const SmartImage: React.FC<SmartImageProps> = ({
   const [recoverAttempted, setRecoverAttempted] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const fallbackRef = useRef<HTMLDivElement | null>(null);
+  const recoverRef = useRef(onRecoverSrc);
+  recoverRef.current = onRecoverSrc;
+  const hasRecover = Boolean(onRecoverSrc);
 
   const candidates = useMemo(
     () => buildCandidateList(src, secondarySrc, recoveredSrc, variant),
@@ -213,15 +216,17 @@ export const SmartImage: React.FC<SmartImageProps> = ({
   // When all initial URLs are empty/failed AND the fallback box enters the viewport,
   // automatically call onRecoverSrc (get_vod_info / get_series_info) to fetch the real poster!
   useEffect(() => {
-    if (!exhausted || !onRecoverSrc || recoverAttempted) return;
+    if (!exhausted || !hasRecover || recoverAttempted) return;
     const node = fallbackRef.current;
     if (!node) return;
 
     let cancelled = false;
     const triggerRecover = () => {
+      const fn = recoverRef.current;
+      if (!fn) return;
       setRecoverAttempted(true);
       setRecovering(true);
-      onRecoverSrc()
+      fn()
         .then((found) => {
           if (cancelled) return;
           if (found && found !== src) {
@@ -263,20 +268,20 @@ export const SmartImage: React.FC<SmartImageProps> = ({
       cancelled = true;
       observer.disconnect();
     };
-  }, [exhausted, onRecoverSrc, recoverAttempted, src, alt]);
+  }, [exhausted, hasRecover, recoverAttempted, src, alt]);
 
   const handleFail = useCallback(
     (reason: string) => {
       if (idx + 1 < candidates.length) {
         setIdx((prev) => prev + 1);
       } else {
-        if (!onRecoverSrc || recoverAttempted) {
+        if (!hasRecover || recoverAttempted) {
           recordFailure(alt, recoveredSrc || src || secondarySrc || '', reason);
         }
         setIdx(candidates.length);
       }
     },
-    [idx, candidates.length, onRecoverSrc, recoverAttempted, alt, recoveredSrc, src, secondarySrc]
+    [idx, candidates.length, hasRecover, recoverAttempted, alt, recoveredSrc, src, secondarySrc]
   );
 
   if (exhausted) {
@@ -313,4 +318,4 @@ export const SmartImage: React.FC<SmartImageProps> = ({
       onError={() => handleFail('Görsel indirilemedi (404 / 403 / erişim hatası)')}
     />
   );
-};
+});

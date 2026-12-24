@@ -30,6 +30,7 @@ import { isTizenRuntime } from '../services/urlParser';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
 import { remoteClient } from '../remote/remoteClient';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
+import { TvSearchInput } from './TvKeyboard';
 
 interface VideoPlayerOverlayProps {
   item: PlayableItem;
@@ -84,11 +85,25 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const mouseLongPressedRef = useRef<boolean>(false);
 
   const activeChannelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const errorBoxRef = useRef<HTMLDivElement | null>(null);
+  const seekBarRef = useRef<HTMLButtonElement | null>(null);
+  const playPauseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusBeforeDrawerRef = useRef<HTMLElement | null>(null);
+  const scrubSecRef = useRef<number | null>(null);
+  const scrubCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrubStreakRef = useRef<{ dir: -1 | 1; count: number; at: number }>({
+    dir: 1,
+    count: 0,
+    at: 0,
+  });
 
   const [playbackState, setPlaybackState] = useState<PlaybackState>('loading');
   const [bufferPercent, setBufferPercent] = useState(0);
   const [currentSec, setCurrentSec] = useState(item.resumePosition || 0);
   const [durationSec, setDurationSec] = useState(item.duration || 0);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
+  const [seekBarFocused, setSeekBarFocused] = useState(false);
   const [audioTracks, setAudioTracks] = useState<MediaTrack[]>([]);
   const [subtitleTracks, setSubtitleTracks] = useState<MediaTrack[]>([]);
   const [subtitleCue, setSubtitleCue] = useState('');
@@ -116,7 +131,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const scheduleOsdHide = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = setTimeout(() => {
-      if (drawer === 'none') {
+      if (drawer === 'none' && scrubSecRef.current === null) {
         setOsdVisible(false);
       }
     }, 4500);
@@ -127,27 +142,156 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     scheduleOsdHide();
   }, [scheduleOsdHide]);
 
+  const openDrawer = useCallback(
+    (next: DrawerMode) => {
+      if (next !== 'none' && drawer === 'none') {
+        const cur = document.activeElement as HTMLElement | null;
+        if (cur && cur.getAttribute('data-focusable') === 'true') {
+          prevFocusBeforeDrawerRef.current = cur;
+        }
+      }
+      setOsdVisible(true);
+      setDrawer(next);
+    },
+    [drawer]
+  );
+
+  const closeDrawer = useCallback(() => {
+    setDrawer('none');
+    revealOsd();
+    const prev = prevFocusBeforeDrawerRef.current;
+    requestAnimationFrame(() => {
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      } else {
+        playPauseBtnRef.current?.focus({ preventScroll: true });
+      }
+    });
+  }, [revealOsd]);
+
+  const commitScrub = useCallback(() => {
+    if (scrubCommitTimerRef.current) {
+      clearTimeout(scrubCommitTimerRef.current);
+      scrubCommitTimerRef.current = null;
+    }
+    const target = scrubSecRef.current;
+    if (target === null) return;
+    scrubSecRef.current = null;
+    setScrubSec(null);
+    setCurrentSec(target);
+    currentTimeRef.current = target;
+    engineRef.current?.seekTo(target);
+  }, []);
+
+  const cancelScrub = useCallback(() => {
+    if (scrubCommitTimerRef.current) {
+      clearTimeout(scrubCommitTimerRef.current);
+      scrubCommitTimerRef.current = null;
+    }
+    scrubSecRef.current = null;
+    setScrubSec(null);
+  }, []);
+
+  const stepScrub = useCallback(
+    (dir: -1 | 1) => {
+      if (item.kind === 'live') return;
+      const dur = durationRef.current;
+      if (!dur || dur <= 0) {
+        engineRef.current?.seekBy(dir * 15);
+        revealOsd();
+        return;
+      }
+
+      const now = Date.now();
+      const st = scrubStreakRef.current;
+      if (st.dir === dir && now - st.at < 700) {
+        st.count += 1;
+      } else {
+        st.dir = dir;
+        st.count = 1;
+      }
+      st.at = now;
+
+      // Smooth accelerating step: tap = 10s, holding/tapping rapidly ramps 10 -> 20 -> 30 -> 60 -> 120s
+      // Does NOT touch playback yet — user confirms with OK (Enter) or cancels with Back!
+      const step =
+        st.count <= 2 ? 10 : st.count <= 5 ? 20 : st.count <= 9 ? 30 : st.count <= 14 ? 60 : 120;
+
+      const base = scrubSecRef.current !== null ? scrubSecRef.current : currentTimeRef.current;
+      const next = Math.max(0, Math.min(dur, base + dir * step));
+      scrubSecRef.current = next;
+      setScrubSec(next);
+      setOsdVisible(true);
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    },
+    [item.kind, revealOsd]
+  );
+
   const openChannelDrawer = useCallback(() => {
     if (item.kind !== 'live' || liveChannels.length === 0) return;
     const currentIdx = liveChannels.findIndex((c) => c.id === item.id);
     if (currentIdx >= channelLimit - 20) {
       setChannelLimit(currentIdx + 120);
     }
-    setOsdVisible(true);
-    setDrawer((prev) => (prev === 'channels' ? 'none' : 'channels'));
-  }, [item.kind, item.id, liveChannels, channelLimit]);
-
-  // Auto-focus currently playing channel when channel drawer opens
-  useEffect(() => {
     if (drawer === 'channels') {
-      const t = setTimeout(() => {
-        activeChannelBtnRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
-        activeChannelBtnRef.current?.focus({ preventScroll: true });
-      }, 40);
-      return () => clearTimeout(t);
+      closeDrawer();
+    } else {
+      openDrawer('channels');
     }
-    return undefined;
+  }, [item.kind, item.id, liveChannels, channelLimit, drawer, openDrawer, closeDrawer]);
+
+  // Auto-focus inside EVERY opened drawer (Audio, Subtitle, Channels) so TV D-Pad works immediately!
+  useEffect(() => {
+    if (drawer === 'none') return;
+    const t = setTimeout(() => {
+      if (drawer === 'channels' && activeChannelBtnRef.current) {
+        activeChannelBtnRef.current.scrollIntoView({ behavior: 'auto', block: 'center' });
+        activeChannelBtnRef.current.focus({ preventScroll: true });
+        return;
+      }
+      const box = drawerRef.current;
+      if (!box) return;
+      const target =
+        box.querySelector<HTMLElement>('.track-option.active[data-focusable="true"]') ||
+        box.querySelector<HTMLElement>('.track-option[data-focusable="true"]') ||
+        box.querySelector<HTMLElement>('[data-focusable="true"]');
+      target?.focus({ preventScroll: true });
+    }, 35);
+    return () => clearTimeout(t);
   }, [drawer]);
+
+  // Auto-focus retry button when playback error overlay appears
+  useEffect(() => {
+    if (!errorMsg) return;
+    const raf = requestAnimationFrame(() => {
+      const btn = errorBoxRef.current?.querySelector<HTMLElement>('[data-focusable="true"]');
+      btn?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [errorMsg]);
+
+  // Ensure OSD always places focus predictably on Seek Bar (VOD) or Play/Pause (Live) when shown
+  useEffect(() => {
+    if (!osdVisible || drawer !== 'none' || errorMsg) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.closest('.player-osd') && active.getAttribute('data-focusable') === 'true') {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const target =
+        item.kind !== 'live' && seekBarRef.current
+          ? seekBarRef.current
+          : playPauseBtnRef.current;
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [osdVisible, drawer, errorMsg, item.kind]);
+
+  useEffect(() => {
+    return () => {
+      if (scrubCommitTimerRef.current) clearTimeout(scrubCommitTimerRef.current);
+    };
+  }, []);
 
   // Body transparency for Samsung AVPlay hardware video plane behind HTML OSD
   useEffect(() => {
@@ -360,17 +504,32 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       const tag = (document.activeElement?.tagName || '').toUpperCase();
       const action = mapKeyEventToAction(e);
 
+      // Let docked TV keyboard handle Back, while still routing D-Pad arrows/OK inside keyboard scope
+      if (document.querySelector('[data-focus-scope="keyboard"]')) {
+        if (!action || action === 'BACK') return;
+        if (action === 'UP' || action === 'DOWN' || action === 'LEFT' || action === 'RIGHT') {
+          e.preventDefault();
+          e.stopPropagation();
+          moveSpatialFocus(action);
+        } else if (action === 'ENTER') {
+          e.preventDefault();
+          e.stopPropagation();
+          const cur = document.activeElement as HTMLElement | null;
+          if (cur && cur.getAttribute('data-focusable') === 'true') cur.click();
+        }
+        return;
+      }
+
       // Let user type inside the Channel Drawer search box cleanly
       if (tag === 'INPUT') {
         if (action === 'BACK') {
           e.preventDefault();
           e.stopPropagation();
-          setDrawer('none');
-          revealOsd();
-        } else if (action === 'DOWN') {
+          closeDrawer();
+        } else if (action === 'DOWN' || action === 'UP') {
           e.preventDefault();
           e.stopPropagation();
-          moveSpatialFocus('DOWN');
+          moveSpatialFocus(action);
         }
         return;
       }
@@ -380,7 +539,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       e.preventDefault();
       e.stopPropagation();
 
+      const activeEl = document.activeElement as HTMLElement | null;
+      const onSeekBar = Boolean(
+        drawer === 'none' && seekBarRef.current && activeEl === seekBarRef.current
+      );
+
       if (action === 'ENTER') {
+        if (onSeekBar) {
+          if (scrubSecRef.current !== null) {
+            commitScrub();
+          } else {
+            engineRef.current?.togglePlayPause();
+          }
+          revealOsd();
+          return;
+        }
+
         if (item.kind === 'live' && liveChannels.length > 0 && drawer === 'none') {
           if (!enterDownActiveRef.current) {
             enterDownActiveRef.current = true;
@@ -396,9 +570,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
         // Standard Enter press (VOD or inside a drawer)
         revealOsd();
-        const active = document.activeElement as HTMLElement | null;
-        if (active && active.getAttribute('data-focusable') === 'true') {
-          active.click();
+        if (activeEl && activeEl.getAttribute('data-focusable') === 'true') {
+          activeEl.click();
         } else {
           engineRef.current?.togglePlayPause();
         }
@@ -406,9 +579,13 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       }
 
       if (action === 'BACK' || action === 'STOP') {
-        if (drawer !== 'none') {
-          setDrawer('none');
+        if (scrubSecRef.current !== null) {
+          cancelScrub();
           revealOsd();
+          return;
+        }
+        if (drawer !== 'none') {
+          closeDrawer();
         } else {
           onClose();
         }
@@ -416,28 +593,37 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       }
 
       if (action === 'PLAY_PAUSE') {
+        commitScrub();
         engineRef.current?.togglePlayPause();
         revealOsd();
         return;
       }
       if (action === 'PLAY') {
+        commitScrub();
         engineRef.current?.play();
         revealOsd();
         return;
       }
       if (action === 'PAUSE') {
+        commitScrub();
         engineRef.current?.pause();
         revealOsd();
         return;
       }
       if (action === 'REWIND') {
-        engineRef.current?.seekBy(-30);
-        revealOsd();
+        if (item.kind !== 'live') {
+          setOsdVisible(true);
+          requestAnimationFrame(() => seekBarRef.current?.focus({ preventScroll: true }));
+          stepScrub(-1);
+        }
         return;
       }
       if (action === 'FAST_FORWARD') {
-        engineRef.current?.seekBy(30);
-        revealOsd();
+        if (item.kind !== 'live') {
+          setOsdVisible(true);
+          requestAnimationFrame(() => seekBarRef.current?.focus({ preventScroll: true }));
+          stepScrub(1);
+        }
         return;
       }
       if (action === 'CHANNEL_UP') {
@@ -449,13 +635,13 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         return;
       }
       if (action === 'RED') {
-        setOsdVisible(true);
-        setDrawer((d) => (d === 'audio' ? 'none' : 'audio'));
+        if (drawer === 'audio') closeDrawer();
+        else openDrawer('audio');
         return;
       }
       if (action === 'GREEN') {
-        setOsdVisible(true);
-        setDrawer((d) => (d === 'subtitle' ? 'none' : 'subtitle'));
+        if (drawer === 'subtitle') closeDrawer();
+        else openDrawer('subtitle');
         return;
       }
       if (action === 'BLUE') {
@@ -464,6 +650,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       }
       if (action === 'INFO') {
         setOsdVisible((v) => !v);
+        return;
+      }
+
+      // Direct Seek Bar Left / Right scrubbing when Seek Bar is focused!
+      if (onSeekBar && (action === 'LEFT' || action === 'RIGHT')) {
+        stepScrub(action === 'RIGHT' ? 1 : -1);
         return;
       }
 
@@ -486,14 +678,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           return;
         }
 
-        if (action === 'LEFT') {
-          engineRef.current?.seekBy(-15);
-          revealOsd();
-          return;
-        }
-        if (action === 'RIGHT') {
-          engineRef.current?.seekBy(15);
-          revealOsd();
+        // VOD: LEFT / RIGHT immediately reveals OSD on the Seek Bar and begins scrubbing!
+        if (action === 'LEFT' || action === 'RIGHT') {
+          setOsdVisible(true);
+          requestAnimationFrame(() => seekBarRef.current?.focus({ preventScroll: true }));
+          stepScrub(action === 'RIGHT' ? 1 : -1);
           return;
         }
         revealOsd();
@@ -501,6 +690,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       }
 
       if (action === 'UP' || action === 'DOWN' || action === 'LEFT' || action === 'RIGHT') {
+        if (onSeekBar && scrubSecRef.current !== null) {
+          cancelScrub();
+        }
         revealOsd();
         moveSpatialFocus(action);
       }
@@ -550,6 +742,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     zapChannel,
     cycleAspectRatio,
     openChannelDrawer,
+    openDrawer,
+    closeDrawer,
+    stepScrub,
+    commitScrub,
+    cancelScrub,
   ]);
 
   const handleVideoMouseDown = () => {
@@ -569,8 +766,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   };
 
+  const displaySec = scrubSec !== null ? scrubSec : currentSec;
+  const scrubDelta = scrubSec !== null ? Math.round(scrubSec - currentSec) : 0;
   const progressPct =
-    durationSec > 0 ? Math.min(100, Math.max(0, (currentSec / durationSec) * 100)) : 0;
+    durationSec > 0 ? Math.min(100, Math.max(0, (displaySec / durationSec) * 100)) : 0;
 
   const fontSizePx =
     subtitleStyle.fontSize === 'small'
@@ -598,7 +797,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           return;
         }
         if (drawer !== 'none') {
-          setDrawer('none');
+          closeDrawer();
         } else if (!osdVisible) {
           engineRef.current?.togglePlayPause();
           revealOsd();
@@ -678,6 +877,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       {/* Error State */}
       {errorMsg && (
         <div
+          ref={errorBoxRef}
+          data-focus-scope="player-error"
           style={{
             position: 'absolute',
             inset: 0,
@@ -812,25 +1013,54 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         {/* Bottom Controls */}
         <div className="osd-bottom">
           {item.kind !== 'live' && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-              <span style={{ fontSize: 14, fontWeight: 700, minWidth: 64 }}>
-                {formatClock(currentSec)}
+            <div className="timeline-wrap">
+              <span style={{ fontSize: 14, fontWeight: 700, minWidth: 68 }}>
+                {formatClock(displaySec)}
               </span>
-              <div
-                className="timeline-bar"
+              <button
+                ref={seekBarRef}
+                type="button"
+                role="slider"
+                aria-label="Zaman Çubuğu (Sağ / Sol ile ileri-geri sar)"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(durationSec)}
+                aria-valuenow={Math.round(displaySec)}
+                data-focusable="true"
+                data-seekbar="true"
+                className={`timeline-bar ${scrubSec !== null ? 'scrubbing' : ''}`}
+                onFocus={() => setSeekBarFocused(true)}
+                onBlur={() => {
+                  setSeekBarFocused(false);
+                  if (scrubSecRef.current !== null) cancelScrub();
+                }}
                 onClick={(e) => {
+                  if (e.clientX === 0 && e.clientY === 0) return;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                  if (durationSec > 0) engineRef.current?.seekTo(ratio * durationSec);
+                  if (durationSec > 0) {
+                    cancelScrub();
+                    engineRef.current?.seekTo(ratio * durationSec);
+                  }
                 }}
               >
                 <div className="timeline-fill" style={{ width: `${progressPct}%` }} />
-              </div>
+                {(scrubSec !== null || seekBarFocused) && durationSec > 0 && (
+                  <span
+                    className="timeline-preview-pill"
+                    style={{ left: `${Math.max(10, Math.min(90, progressPct))}%` }}
+                  >
+                    {formatClock(displaySec)}
+                    {scrubSec !== null
+                      ? `${scrubDelta !== 0 ? ` (${scrubDelta > 0 ? '+' : '-'}${formatClock(Math.abs(scrubDelta))})` : ''} • OK: Git`
+                      : ' • ◄ ► Seç, OK: Git'}
+                  </span>
+                )}
+              </button>
               <span
                 style={{
                   fontSize: 14,
                   color: 'var(--text-secondary)',
-                  minWidth: 64,
+                  minWidth: 68,
                   textAlign: 'right',
                 }}
               >
@@ -842,6 +1072,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           <div className="osd-controls">
             <div className="osd-btn-group">
               <button
+                ref={playPauseBtnRef}
                 type="button"
                 data-focusable="true"
                 className="btn btn-primary"
@@ -908,7 +1139,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 type="button"
                 data-focusable="true"
                 className={`btn ${drawer === 'audio' ? 'btn-accent' : 'btn-ghost'}`}
-                onClick={() => setDrawer((d) => (d === 'audio' ? 'none' : 'audio'))}
+                onClick={() => (drawer === 'audio' ? closeDrawer() : openDrawer('audio'))}
                 title="Kırmızı Tuş / A"
               >
                 <Volume2 size={18} /> Ses / Dublaj ({audioTracks.length})
@@ -918,7 +1149,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 type="button"
                 data-focusable="true"
                 className={`btn ${drawer === 'subtitle' ? 'btn-accent' : 'btn-ghost'}`}
-                onClick={() => setDrawer((d) => (d === 'subtitle' ? 'none' : 'subtitle'))}
+                onClick={() => (drawer === 'subtitle' ? closeDrawer() : openDrawer('subtitle'))}
                 title="Yeşil Tuş / S"
               >
                 <Subtitles size={18} /> Altyazı ({subtitleTracks.length})
@@ -939,7 +1170,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.62)' }}>
             {item.kind === 'live'
               ? 'Kumanda: [OK Kısa Bas] Duraklat/Oynat • [OK Basılı Tut / Sol] Hızlı Kanal Listesi • [Yukarı/Aşağı veya CH±] Kanal Değiştir • [Kırmızı/A] Ses • [Yeşil/S] Altyazı'
-              : 'Kumanda: [OK/Space] Duraklat/Oynat • [Sol/Sağ] ±15sn Sar • [Kırmızı/A] Ses-Dublaj • [Yeşil/S] Altyazı • [Mavi/R] Oran • [Geri/ESC] Çıkış'}
+              : 'Kumanda: [Sol/Sağ] Çubukta Hedef Seç • [OK] O Noktaya Atla / Duraklat • [Geri] İptal / Çıkış • [Kırmızı/A] Ses-Dublaj • [Yeşil/S] Altyazı'}
           </div>
         </div>
       </div>
@@ -947,6 +1178,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       {/* Audio / Dubbing Drawer */}
       {drawer === 'audio' && (
         <div
+          ref={drawerRef}
+          data-focus-scope="player-drawer"
           className="osd-drawer"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -957,7 +1190,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               type="button"
               data-focusable="true"
               className="btn btn-ghost btn-sm"
-              onClick={() => setDrawer('none')}
+              onClick={closeDrawer}
             >
               Kapat
             </button>
@@ -995,6 +1228,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       {/* Subtitle & Style Drawer */}
       {drawer === 'subtitle' && (
         <div
+          ref={drawerRef}
+          data-focus-scope="player-drawer"
           className="osd-drawer"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -1005,7 +1240,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               type="button"
               data-focusable="true"
               className="btn btn-ghost btn-sm"
-              onClick={() => setDrawer('none')}
+              onClick={closeDrawer}
             >
               Kapat
             </button>
@@ -1147,8 +1382,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       {/* Full Live Channel Switcher Drawer (Opened by Long-Press OK / Left / Channels button) */}
       {drawer === 'channels' && item.kind === 'live' && (
         <div
-          className="osd-drawer"
-          style={{ left: 36, right: 'auto', width: 460 }}
+          ref={drawerRef}
+          data-focus-scope="player-drawer"
+          className="osd-drawer osd-drawer-left"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           onScroll={(e) => {
@@ -1168,20 +1404,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               type="button"
               data-focusable="true"
               className="btn btn-ghost btn-sm"
-              onClick={() => setDrawer('none')}
+              onClick={closeDrawer}
             >
               Kapat
             </button>
           </div>
 
-          <input
-            type="text"
-            data-focusable="true"
+          <TvSearchInput
             className="text-input"
             placeholder="Kanal adı veya numara ara..."
             value={channelFilter}
-            onChange={(e) => {
-              setChannelFilter(e.target.value);
+            onChange={(val) => {
+              setChannelFilter(val);
               setChannelLimit(250);
             }}
           />
@@ -1204,7 +1438,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                   }}
                   onClick={() => {
                     onSwitchLiveChannel?.(ch);
-                    setDrawer('none');
+                    closeDrawer();
                   }}
                 >
                   <SmartImage

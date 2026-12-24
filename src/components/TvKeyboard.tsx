@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Delete, Search, Space, Trash2, X } from 'lucide-react';
 import { isTizenRuntime } from '../services/urlParser';
 
@@ -161,6 +161,25 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
   onChange,
   onClose,
 }) => {
+  const dockRef = useRef<HTMLDivElement | null>(null);
+
+  // Preserve & restore input focus when docked keyboard opens/closes
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const raf = requestAnimationFrame(() => {
+      const firstKey = dockRef.current?.querySelector<HTMLElement>('.tv-kb-key[data-focusable="true"]');
+      firstKey?.focus({ preventScroll: true });
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (prev && prev.isConnected) {
+        requestAnimationFrame(() => {
+          if (prev.isConnected) prev.focus({ preventScroll: true });
+        });
+      }
+    };
+  }, []);
+
   // Close cleanly with ESC / Return key without exiting the page
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -175,7 +194,7 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
   }, [onClose]);
 
   return (
-    <div className="tv-kb-dock" role="region" aria-label={label}>
+    <div ref={dockRef} className="tv-kb-dock" data-focus-scope="keyboard" role="region" aria-label={label}>
       <div className="tv-kb-dock-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
           <Search size={16} color="#ff2a3c" style={{ flexShrink: 0 }} />
@@ -232,22 +251,42 @@ export const TvSearchInput: React.FC<TvSearchInputProps> = ({
 
   return (
     <>
-      <input
-        type="text"
-        data-focusable="true"
-        className={className}
-        placeholder={placeholder}
-        value={value}
-        readOnly={tizen}
-        onClick={() => setOpen(true)}
-        onKeyDown={(e) => {
-          if (e.keyCode === 13) {
-            e.preventDefault();
-            setOpen((prev) => !prev);
-          }
-        }}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      {tizen ? (
+        <button
+          type="button"
+          data-focusable="true"
+          className={className}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            textAlign: 'left',
+            cursor: 'pointer',
+            color: value ? '#ffffff' : 'var(--text-muted)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+          onClick={() => setOpen(true)}
+        >
+          {value || placeholder}
+        </button>
+      ) : (
+        <input
+          type="text"
+          data-focusable="true"
+          className={className}
+          placeholder={placeholder}
+          value={value}
+          onClick={() => setOpen(true)}
+          onKeyDown={(e) => {
+            if (e.keyCode === 13) {
+              e.preventDefault();
+              setOpen((prev) => !prev);
+            }
+          }}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
 
       {open && (
         <TvDockedKeyboard

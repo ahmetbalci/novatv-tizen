@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clapperboard, Film, Search, Tv } from 'lucide-react';
 import type { CatalogBundle, LiveChannel, SeriesItem, VodMovie } from '../types/iptv';
+import { isTizenRuntime } from '../services/urlParser';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 import { TvKeyboard } from './TvKeyboard';
 
@@ -24,6 +25,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onOpenSeries,
 }) => {
   const [query, setQuery] = useState(initialQuery);
+  const tizen = isTizenRuntime();
 
   useEffect(() => {
     if (initialQuery) setQuery(initialQuery);
@@ -52,15 +54,34 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {/* Netflix TV Style: Left Turkish On-Screen Keyboard + Right Live Results */}
       <div className="search-tv-layout">
         <div className="search-kb-col">
-          <input
-            type="text"
-            data-focusable="true"
-            className="search-input"
-            style={{ width: '100%', height: 52, fontSize: 18 }}
-            placeholder="Kanal, film veya dizi ara..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          {tizen ? (
+            <div
+              className="search-input"
+              style={{
+                width: '100%',
+                height: 52,
+                fontSize: 18,
+                display: 'flex',
+                alignItems: 'center',
+                color: query ? '#ffffff' : 'var(--text-muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {query || 'Kanal, film veya dizi ara...'}
+            </div>
+          ) : (
+            <input
+              type="text"
+              data-focusable="true"
+              className="search-input"
+              style={{ width: '100%', height: 52, fontSize: 18 }}
+              placeholder="Kanal, film veya dizi ara..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
           <TvKeyboard value={query} onChange={setQuery} compact />
           <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>
             TV kumandasıyla sol klavyeyi kullanabilir, PC klavyesinden yazabilir veya Telefon

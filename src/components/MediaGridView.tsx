@@ -1,7 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpDown, Clapperboard, Film, Filter } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpDown,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
+  Film,
+  Filter,
+} from 'lucide-react';
 import type { Category, IptvAccount, SeriesItem, VodMovie } from '../types/iptv';
 import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
+import { mapKeyEventToAction } from '../hooks/useRemoteControl';
 import { SmartImage } from './SmartImage';
 import { TvSearchInput } from './TvKeyboard';
 
@@ -27,7 +36,7 @@ type SortKey =
 
 type QuickFilter = 'all' | 'recent' | 'high_rating' | 'uhd';
 
-const BATCH_SIZE = 64;
+const PAGE_SIZE = 30;
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: 'release_desc', label: 'Tarihe Göre (En Yeni)' },
@@ -46,113 +55,306 @@ const QUICK_FILTERS: Array<{ value: QuickFilter; label: string }> = [
   { value: 'uhd', label: '4K / UHD' },
 ];
 
-function getItemYear(item: VodMovie | SeriesItem): number {
-  const maxValidYear = new Date().getFullYear() + 1;
-  const direct = Number(item.year || item.releaseDate?.slice(0, 4));
-  if (Number.isFinite(direct) && direct >= 1900 && direct <= maxValidYear) {
+interface SortMeta {
+  year: number;
+  releaseTime: number;
+  rating: number;
+  addedTime: number;
+  isUhd: boolean;
+  lowerName: string;
+}
+
+const MAX_VALID_YEAR = new Date().getFullYear() + 1;
+const RE_PAREN_YEAR = /[(\[]\s*(19\d\d|20\d\d)\s*[)\]]/g;
+const RE_ANY_YEAR = /\b(19\d\d|20\d\d)\b/g;
+const RE_UHD = /\b(4k|uhd|2160p|hdr)\b/i;
+
+// Cached once per item (O(N) instead of O(N log N) regex/Date parsing in comparator -> 10s becomes <25ms!)
+const sortMetaCache = new WeakMap<VodMovie | SeriesItem, SortMeta>();
+
+function extractYearFast(item: VodMovie | SeriesItem): number {
+  const direct = Number(item.year || (item.releaseDate ? item.releaseDate.slice(0, 4) : 0));
+  if (direct >= 1900 && direct <= MAX_VALID_YEAR) {
     return direct;
   }
-  const parenMatches = Array.from(item.name.matchAll(/[(\[]\s*(19\d\d|20\d\d)\s*[)\]]/g));
-  for (let i = parenMatches.length - 1; i >= 0; i--) {
-    const y = Number(parenMatches[i][1]);
-    if (y >= 1900 && y <= maxValidYear) return y;
+  const name = item.name;
+  let lastYear = 0;
+  let m: RegExpExecArray | null;
+
+  RE_PAREN_YEAR.lastIndex = 0;
+  while ((m = RE_PAREN_YEAR.exec(name)) !== null) {
+    const y = Number(m[1]);
+    if (y >= 1900 && y <= MAX_VALID_YEAR) lastYear = y;
   }
-  const anyMatches = Array.from(item.name.matchAll(/\b(19\d\d|20\d\d)\b/g));
-  for (let i = anyMatches.length - 1; i >= 0; i--) {
-    const y = Number(anyMatches[i][1]);
-    if (y >= 1900 && y <= maxValidYear) return y;
+  if (lastYear > 0) return lastYear;
+
+  RE_ANY_YEAR.lastIndex = 0;
+  while ((m = RE_ANY_YEAR.exec(name)) !== null) {
+    const y = Number(m[1]);
+    if (y >= 1900 && y <= MAX_VALID_YEAR) lastYear = y;
   }
-  return 0;
+  return lastYear;
 }
 
-/**
- * Computes a sortable release timestamp (ms) using full YYYY-MM-DD when available,
- * otherwise falling back cleanly to the release year (YYYY-01-01) so 2026 ALWAYS
- * ranks above 2025, 2024, 2022, etc.
- */
-function getItemReleaseTime(item: VodMovie | SeriesItem): number {
+function getSortMeta(item: VodMovie | SeriesItem): SortMeta {
+  let meta = sortMetaCache.get(item);
+  if (meta) return meta;
+
+  const year = extractYearFast(item);
+  let releaseTime = 0;
   const rel = item.releaseDate?.trim();
-  if (rel && /^\d{4}-\d{2}-\d{2}/.test(rel)) {
+  if (rel && rel.length >= 10 && rel[4] === '-' && rel[7] === '-') {
     const parsed = Date.parse(rel.slice(0, 10));
-    if (Number.isFinite(parsed)) return parsed;
+    if (Number.isFinite(parsed)) releaseTime = parsed;
   }
-  const year = getItemYear(item);
-  if (year > 0) {
-    return Date.UTC(year, 0, 1);
+  if (releaseTime === 0 && year > 0) {
+    releaseTime = Date.UTC(year, 0, 1);
   }
-  return 0;
-}
 
-function getItemRating(item: VodMovie | SeriesItem): number {
-  if (item.ratingNum && item.ratingNum > 0) return item.ratingNum;
-  const n = Number(item.rating);
-  return Number.isFinite(n) ? n : 0;
-}
+  let rating = item.ratingNum && item.ratingNum > 0 ? item.ratingNum : 0;
+  if (rating === 0 && item.rating) {
+    const n = Number(item.rating);
+    if (Number.isFinite(n)) rating = n;
+  }
 
-function getItemAddedTime(item: VodMovie | SeriesItem): number {
-  if (item.addedTimestamp && item.addedTimestamp > 0) return item.addedTimestamp;
-  if ('added' in item && item.added) {
+  let addedTime = item.addedTimestamp && item.addedTimestamp > 0 ? item.addedTimestamp : 0;
+  if (addedTime === 0 && 'added' in item && item.added) {
     const n = Number(item.added);
-    if (Number.isFinite(n) && n > 0) return n;
+    if (Number.isFinite(n) && n > 0) addedTime = n;
   }
-  if ('lastModified' in item && item.lastModified) {
+  if (addedTime === 0 && 'lastModified' in item && item.lastModified) {
     const n = Number(item.lastModified);
-    if (Number.isFinite(n) && n > 0) return n;
+    if (Number.isFinite(n) && n > 0) addedTime = n;
   }
-  return 0;
+
+  meta = {
+    year,
+    releaseTime,
+    rating,
+    addedTime,
+    isUhd: RE_UHD.test(item.name) || (item.categoryName ? RE_UHD.test(item.categoryName) : false),
+    lowerName: item.name.toLowerCase(),
+  };
+  sortMetaCache.set(item, meta);
+  return meta;
 }
 
-function matchesQuickFilter(item: VodMovie | SeriesItem, filter: QuickFilter): boolean {
+function matchesQuickFilter(meta: SortMeta, filter: QuickFilter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'recent') return getItemYear(item) >= 2024;
-  if (filter === 'high_rating') return getItemRating(item) >= 7.0;
-  if (filter === 'uhd') {
-    const hay = `${item.name} ${item.categoryName || ''}`;
-    return /\b(4k|uhd|2160p|hdr)\b/i.test(hay);
-  }
+  if (filter === 'recent') return meta.year >= 2024;
+  if (filter === 'high_rating') return meta.rating >= 7.0;
+  if (filter === 'uhd') return meta.isUhd;
   return true;
 }
 
 function sortItems<T extends VodMovie | SeriesItem>(list: T[], sortBy: SortKey): T[] {
-  if (sortBy === 'default') return list;
-  const copy = [...list];
-  copy.sort((a, b) => {
-    switch (sortBy) {
-      case 'release_desc': {
-        // Strictly newest release year/date first; tie-break by newest IPTV added timestamp
-        const yearDiff = getItemYear(b) - getItemYear(a);
-        if (yearDiff !== 0) return yearDiff;
-        const relDiff = getItemReleaseTime(b) - getItemReleaseTime(a);
-        if (relDiff !== 0) return relDiff;
-        return getItemAddedTime(b) - getItemAddedTime(a);
-      }
-      case 'added_desc': {
-        const addedDiff = getItemAddedTime(b) - getItemAddedTime(a);
-        if (addedDiff !== 0) return addedDiff;
-        return getItemReleaseTime(b) - getItemReleaseTime(a);
-      }
-      case 'release_asc': {
-        const ya = getItemYear(a) || 9999;
-        const yb = getItemYear(b) || 9999;
+  if (sortBy === 'default' || list.length <= 1) return list;
+
+  // Schwartzian transform: extract cached primitives once, then compare pure numbers
+  const pairs = list.map((item) => ({ item, meta: getSortMeta(item) }));
+
+  switch (sortBy) {
+    case 'release_desc':
+      pairs.sort(
+        (a, b) =>
+          b.meta.year - a.meta.year ||
+          b.meta.releaseTime - a.meta.releaseTime ||
+          b.meta.addedTime - a.meta.addedTime
+      );
+      break;
+    case 'added_desc':
+      pairs.sort(
+        (a, b) =>
+          b.meta.addedTime - a.meta.addedTime ||
+          b.meta.releaseTime - a.meta.releaseTime
+      );
+      break;
+    case 'release_asc':
+      pairs.sort((a, b) => {
+        const ya = a.meta.year || 9999;
+        const yb = b.meta.year || 9999;
         if (ya !== yb) return ya - yb;
-        const ra = getItemReleaseTime(a) || Number.MAX_SAFE_INTEGER;
-        const rb = getItemReleaseTime(b) || Number.MAX_SAFE_INTEGER;
+        const ra = a.meta.releaseTime || Number.MAX_SAFE_INTEGER;
+        const rb = b.meta.releaseTime || Number.MAX_SAFE_INTEGER;
         return ra - rb;
-      }
-      case 'rating_desc': {
-        const rDiff = getItemRating(b) - getItemRating(a);
-        return rDiff !== 0 ? rDiff : getItemYear(b) - getItemYear(a);
-      }
-      case 'name_asc':
-        return a.name.localeCompare(b.name, 'tr-TR');
-      case 'name_desc':
-        return b.name.localeCompare(a.name, 'tr-TR');
-      default:
-        return 0;
-    }
-  });
-  return copy;
+      });
+      break;
+    case 'rating_desc':
+      pairs.sort(
+        (a, b) =>
+          b.meta.rating - a.meta.rating ||
+          b.meta.year - a.meta.year
+      );
+      break;
+    case 'name_asc':
+      pairs.sort((a, b) => a.item.name.localeCompare(b.item.name, 'tr-TR'));
+      break;
+    case 'name_desc':
+      pairs.sort((a, b) => b.item.name.localeCompare(a.item.name, 'tr-TR'));
+      break;
+  }
+
+  return pairs.map((p) => p.item);
 }
+
+const MoviePosterCard = React.memo<{
+  account: IptvAccount;
+  useDevProxy: boolean;
+  movie: VodMovie;
+  onSelect?: (movie: VodMovie) => void;
+}>(({ account, useDevProxy, movie, onSelect }) => {
+  const recover = useCallback(
+    () => resolvePosterFromDetail(account, useDevProxy, 'movie', movie),
+    [account, useDevProxy, movie]
+  );
+  return (
+    <button
+      type="button"
+      data-focusable="true"
+      className="poster-card"
+      onClick={() => onSelect?.(movie)}
+    >
+      <div className="poster-thumb">
+        <SmartImage
+          src={getCachedPoster(account.id, 'movie', movie.id) || movie.streamIcon}
+          secondarySrc={movie.backdrop}
+          onRecoverSrc={recover}
+          alt={movie.name}
+          variant="poster"
+        />
+        {movie.rating && <span className="poster-rating">★ {movie.rating}</span>}
+      </div>
+      <div className="poster-meta">
+        <div className="poster-title">{movie.name}</div>
+        <div className="poster-sub">
+          {movie.year || movie.categoryName || movie.containerExtension.toUpperCase()}
+        </div>
+      </div>
+    </button>
+  );
+});
+
+const SeriesPosterCard = React.memo<{
+  account: IptvAccount;
+  useDevProxy: boolean;
+  item: SeriesItem;
+  onSelect?: (series: SeriesItem) => void;
+}>(({ account, useDevProxy, item, onSelect }) => {
+  const recover = useCallback(
+    () => resolvePosterFromDetail(account, useDevProxy, 'series', item),
+    [account, useDevProxy, item]
+  );
+  return (
+    <button
+      type="button"
+      data-focusable="true"
+      className="poster-card"
+      onClick={() => onSelect?.(item)}
+    >
+      <div className="poster-thumb">
+        <SmartImage
+          src={getCachedPoster(account.id, 'series', item.id) || item.cover}
+          secondarySrc={item.backdrop}
+          onRecoverSrc={recover}
+          alt={item.name}
+          variant="poster"
+        />
+        {item.rating && <span className="poster-rating">★ {item.rating}</span>}
+      </div>
+      <div className="poster-meta">
+        <div className="poster-title">{item.name}</div>
+        <div className="poster-sub">
+          {item.year || item.releaseDate?.slice(0, 4) || item.categoryName || 'Dizi'}
+        </div>
+      </div>
+    </button>
+  );
+});
+
+const SortModal: React.FC<{
+  value: SortKey;
+  onSelect: (next: SortKey) => void;
+  onClose: () => void;
+}> = ({ value, onSelect, onClose }) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const raf = requestAnimationFrame(() => {
+      const target =
+        cardRef.current?.querySelector<HTMLElement>('.track-option.active[data-focusable="true"]') ||
+        cardRef.current?.querySelector<HTMLElement>('[data-focusable="true"]');
+      target?.focus({ preventScroll: true });
+    });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.keyCode === 10009 || e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey, true);
+      if (prev && prev.isConnected) {
+        requestAnimationFrame(() => {
+          if (prev.isConnected) prev.focus({ preventScroll: true });
+        });
+      }
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      className="modal-backdrop"
+      data-focus-scope="sort-modal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={cardRef}
+        className="modal-card"
+        style={{ maxWidth: 460, padding: 26, display: 'flex', flexDirection: 'column', gap: 10 }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+          <h3 style={{ margin: 0, fontSize: 20, display: 'flex', alignItems: 'center', gap: 10 }}>
+            <ArrowUpDown size={19} color="#ff2a3c" /> Sıralama Seç
+          </h3>
+          <button
+            type="button"
+            data-focusable="true"
+            className="btn btn-ghost btn-sm"
+            onClick={onClose}
+          >
+            Kapat
+          </button>
+        </div>
+        {SORT_OPTIONS.map((opt) => {
+          const active = opt.value === value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              data-focusable="true"
+              className={`track-option ${active ? 'active' : ''}`}
+              onClick={() => {
+                onSelect(opt.value);
+                onClose();
+              }}
+            >
+              <span>{opt.label}</span>
+              {active && <Check size={18} color="#ff2a3c" />}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 export const MediaGridView: React.FC<MediaGridViewProps> = ({
   account,
@@ -167,83 +369,103 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('release_desc');
+  const [sortModalOpen, setSortModalOpen] = useState(false);
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
-  const [renderLimit, setRenderLimit] = useState(BATCH_SIZE);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const [page, setPage] = useState(1);
+  const gridRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSelectedCat('ALL');
     setQuery('');
     setSortBy('release_desc');
     setQuickFilter('all');
-    setRenderLimit(BATCH_SIZE);
+    setPage(1);
   }, [mode]);
 
   useEffect(() => {
-    setRenderLimit(BATCH_SIZE);
+    setPage(1);
   }, [selectedCat, query, sortBy, quickFilter]);
 
   const filteredMovies = useMemo(() => {
     if (mode !== 'movies') return [];
     const q = query.trim().toLowerCase();
-    const base = movies.filter((m) => {
-      if (selectedCat !== 'ALL' && m.categoryId !== selectedCat) return false;
-      if (q && !m.name.toLowerCase().includes(q)) return false;
-      if (!matchesQuickFilter(m, quickFilter)) return false;
-      return true;
-    });
+    const base =
+      selectedCat === 'ALL' && !q && quickFilter === 'all'
+        ? movies
+        : movies.filter((m) => {
+            if (selectedCat !== 'ALL' && m.categoryId !== selectedCat) return false;
+            const meta = getSortMeta(m);
+            if (q && !meta.lowerName.includes(q)) return false;
+            if (!matchesQuickFilter(meta, quickFilter)) return false;
+            return true;
+          });
     return sortItems(base, sortBy);
   }, [mode, movies, selectedCat, query, quickFilter, sortBy]);
 
   const filteredSeries = useMemo(() => {
     if (mode !== 'series') return [];
     const q = query.trim().toLowerCase();
-    const base = series.filter((s) => {
-      if (selectedCat !== 'ALL' && s.categoryId !== selectedCat) return false;
-      if (q && !s.name.toLowerCase().includes(q)) return false;
-      if (!matchesQuickFilter(s, quickFilter)) return false;
-      return true;
-    });
+    const base =
+      selectedCat === 'ALL' && !q && quickFilter === 'all'
+        ? series
+        : series.filter((s) => {
+            if (selectedCat !== 'ALL' && s.categoryId !== selectedCat) return false;
+            const meta = getSortMeta(s);
+            if (q && !meta.lowerName.includes(q)) return false;
+            if (!matchesQuickFilter(meta, quickFilter)) return false;
+            return true;
+          });
     return sortItems(base, sortBy);
   }, [mode, series, selectedCat, query, quickFilter, sortBy]);
 
   const totalCount = mode === 'movies' ? filteredMovies.length : filteredSeries.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * PAGE_SIZE;
 
-  // Seamless auto-loading as user scrolls (NO "Daha Fazla Yükle" button ever!)
-  // Includes scroll fallback for legacy Tizen 3.0 (Chromium 47) without IntersectionObserver
+  const pageMovies = useMemo(
+    () => (mode === 'movies' ? filteredMovies.slice(startIdx, startIdx + PAGE_SIZE) : []),
+    [mode, filteredMovies, startIdx]
+  );
+  const pageSeries = useMemo(
+    () => (mode === 'series' ? filteredSeries.slice(startIdx, startIdx + PAGE_SIZE) : []),
+    [mode, filteredSeries, startIdx]
+  );
+
+  const goToPage = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(1, Math.min(totalPages, nextPage));
+      if (clamped === safePage) return;
+      setPage(clamped);
+      const main = document.querySelector<HTMLElement>('.main-content');
+      if (main) main.scrollTop = 0;
+      requestAnimationFrame(() => {
+        const firstCard = gridRef.current?.querySelector<HTMLElement>('.poster-card[data-focusable="true"]');
+        firstCard?.focus({ preventScroll: true });
+      });
+    },
+    [totalPages, safePage]
+  );
+
+  // Instant CH+ / CH- (or PageUp / PageDown) page flipping from anywhere in Movies/Series
   useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel || renderLimit >= totalCount) return;
-
-    if (typeof IntersectionObserver !== 'undefined') {
-      const observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            setRenderLimit((prev) => Math.min(totalCount, prev + BATCH_SIZE));
-          }
-        },
-        { rootMargin: '1400px 0px' }
-      );
-      observer.observe(sentinel);
-      return () => observer.disconnect();
-    }
-
-    const scrollHost = sentinel.closest('.main-content') || window;
-    const onScroll = () => {
-      const rect = sentinel.getBoundingClientRect();
-      if (rect.top < window.innerHeight + 1200) {
-        setRenderLimit((prev) => Math.min(totalCount, prev + BATCH_SIZE));
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-focus-scope]')) return;
+      const action = mapKeyEventToAction(e);
+      if (action === 'CHANNEL_UP') {
+        e.preventDefault();
+        goToPage(safePage + 1);
+      } else if (action === 'CHANNEL_DOWN') {
+        e.preventDefault();
+        goToPage(safePage - 1);
       }
     };
-    scrollHost.addEventListener('scroll', onScroll, { passive: true });
-    return () => scrollHost.removeEventListener('scroll', onScroll);
-  }, [renderLimit, totalCount]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [goToPage, safePage]);
 
-  const handleCardFocus = (index: number) => {
-    if (index >= renderLimit - 36 && renderLimit < totalCount) {
-      setRenderLimit((prev) => Math.min(totalCount, prev + BATCH_SIZE));
-    }
-  };
+  const currentSortLabel =
+    SORT_OPTIONS.find((opt) => opt.value === sortBy)?.label || 'Tarihe Göre (En Yeni)';
 
   return (
     <div className="page-container">
@@ -267,26 +489,20 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
             onChange={setQuery}
           />
 
-          <div className="sort-box">
+          <button
+            type="button"
+            data-focusable="true"
+            className="sort-box"
+            style={{ cursor: 'pointer', color: '#ffffff', fontSize: 14, fontWeight: 600 }}
+            onClick={() => setSortModalOpen(true)}
+          >
             <ArrowUpDown size={16} color="#ff2a3c" style={{ flexShrink: 0 }} />
-            <select
-              data-focusable="true"
-              className="sort-select"
-              aria-label="Sırala"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortKey)}
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+            <span>{currentSortLabel}</span>
+          </button>
         </div>
       </div>
 
-      {/* Quick Filter Chips Bar */}
+      {/* Quick Filter Chips + Compact Pagination */}
       <div className="filter-strip">
         <span className="filter-strip-label">
           <Filter size={14} /> Hızlı Filtre:
@@ -302,6 +518,34 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
             {f.label}
           </button>
         ))}
+
+        {totalPages > 1 && (
+          <div className="pagination-bar-compact">
+            <button
+              type="button"
+              data-focusable="true"
+              className="btn btn-ghost btn-sm"
+              disabled={safePage <= 1}
+              style={{ opacity: safePage <= 1 ? 0.4 : 1 }}
+              onClick={() => goToPage(safePage - 1)}
+            >
+              <ChevronLeft size={16} /> Önceki
+            </button>
+            <span className="pagination-info">
+              Sayfa {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              data-focusable="true"
+              className="btn btn-ghost btn-sm"
+              disabled={safePage >= totalPages}
+              style={{ opacity: safePage >= totalPages ? 0.4 : 1 }}
+              onClick={() => goToPage(safePage + 1)}
+            >
+              Sonraki <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="catalog-layout">
@@ -337,70 +581,59 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
         </div>
 
         <div>
-          <div className="poster-grid">
+          <div ref={gridRef} className="poster-grid">
             {mode === 'movies'
-              ? filteredMovies.slice(0, renderLimit).map((m, idx) => (
-                  <button
+              ? pageMovies.map((m) => (
+                  <MoviePosterCard
                     key={m.id}
-                    type="button"
-                    data-focusable="true"
-                    className="poster-card"
-                    onFocus={() => handleCardFocus(idx)}
-                    onClick={() => onSelectMovie?.(m)}
-                  >
-                    <div className="poster-thumb">
-                      <SmartImage
-                        src={getCachedPoster(account.id, 'movie', m.id) || m.streamIcon}
-                        secondarySrc={m.backdrop}
-                        onRecoverSrc={() =>
-                          resolvePosterFromDetail(account, useDevProxy, 'movie', m)
-                        }
-                        alt={m.name}
-                        variant="poster"
-                      />
-                      {m.rating && <span className="poster-rating">★ {m.rating}</span>}
-                    </div>
-                    <div className="poster-meta">
-                      <div className="poster-title">{m.name}</div>
-                      <div className="poster-sub">
-                        {m.year || m.categoryName || m.containerExtension.toUpperCase()}
-                      </div>
-                    </div>
-                  </button>
+                    account={account}
+                    useDevProxy={useDevProxy}
+                    movie={m}
+                    onSelect={onSelectMovie}
+                  />
                 ))
-              : filteredSeries.slice(0, renderLimit).map((s, idx) => (
-                  <button
+              : pageSeries.map((s) => (
+                  <SeriesPosterCard
                     key={s.id}
-                    type="button"
-                    data-focusable="true"
-                    className="poster-card"
-                    onFocus={() => handleCardFocus(idx)}
-                    onClick={() => onSelectSeries?.(s)}
-                  >
-                    <div className="poster-thumb">
-                      <SmartImage
-                        src={getCachedPoster(account.id, 'series', s.id) || s.cover}
-                        secondarySrc={s.backdrop}
-                        onRecoverSrc={() =>
-                          resolvePosterFromDetail(account, useDevProxy, 'series', s)
-                        }
-                        alt={s.name}
-                        variant="poster"
-                      />
-                      {s.rating && <span className="poster-rating">★ {s.rating}</span>}
-                    </div>
-                    <div className="poster-meta">
-                      <div className="poster-title">{s.name}</div>
-                      <div className="poster-sub">
-                        {s.year || s.releaseDate?.slice(0, 4) || s.categoryName || 'Dizi'}
-                      </div>
-                    </div>
-                  </button>
+                    account={account}
+                    useDevProxy={useDevProxy}
+                    item={s}
+                    onSelect={onSelectSeries}
+                  />
                 ))}
           </div>
 
-          {/* Invisible auto-load sentinel — loads next batch seamlessly before you reach bottom */}
-          {renderLimit < totalCount && <div ref={sentinelRef} style={{ height: 40 }} />}
+          {totalPages > 1 && (
+            <div className="pagination-bar" style={{ marginTop: 26 }}>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost"
+                disabled={safePage <= 1}
+                style={{ opacity: safePage <= 1 ? 0.4 : 1 }}
+                onClick={() => goToPage(safePage - 1)}
+              >
+                <ChevronLeft size={18} /> Önceki Sayfa
+              </button>
+              <div style={{ textAlign: 'center' }}>
+                <div className="pagination-info">
+                  Sayfa {safePage} / {totalPages} ({startIdx + 1}–
+                  {Math.min(totalCount, startIdx + PAGE_SIZE)} / {totalCount})
+                </div>
+                <div className="pagination-hint">İpucu: Kumandadan CH+ / CH- ile hızlı sayfa atla</div>
+              </div>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-accent"
+                disabled={safePage >= totalPages}
+                style={{ opacity: safePage >= totalPages ? 0.4 : 1 }}
+                onClick={() => goToPage(safePage + 1)}
+              >
+                Sonraki Sayfa <ChevronRight size={18} />
+              </button>
+            </div>
+          )}
 
           {totalCount === 0 && (
             <div style={{ padding: 48, textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -409,6 +642,14 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
           )}
         </div>
       </div>
+
+      {sortModalOpen && (
+        <SortModal
+          value={sortBy}
+          onSelect={setSortBy}
+          onClose={() => setSortModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Smartphone } from 'lucide-react';
 import { remoteClient, type RemoteStatus } from '../remote/remoteClient';
 import { isTizenRuntime } from '../services/urlParser';
+import { TvSearchInput } from './TvKeyboard';
 
 const STATUS_TEXT: Record<RemoteStatus, string> = {
   off: 'Kapalı',
@@ -79,14 +80,15 @@ export const RemotePanel: React.FC = () => {
                 ? 'Telefon bulunamazsa uygulamada yazan adres'
                 : 'Uygulamada yazan telefon adresi (PC telefonu kendisi arayamaz)'}
             </span>
-            <input
-              type="text"
-              data-focusable="true"
+            <TvSearchInput
               className="search-input"
-              placeholder="192.168.1.25"
+              placeholder="192.168.1.41"
+              urlMode
               value={host}
-              onChange={(e) => setHost(e.target.value)}
-              onBlur={() => remoteClient.setManualHost(host)}
+              onChange={(next) => {
+                setHost(next);
+                remoteClient.setManualHost(next);
+              }}
             />
           </div>
         </>

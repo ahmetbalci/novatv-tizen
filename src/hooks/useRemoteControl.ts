@@ -146,56 +146,94 @@ export function mapKeyEventToAction(e: KeyboardEvent): RemoteAction | null {
   return null;
 }
 
+interface CandidateRect {
+  el: HTMLElement;
+  rect: DOMRect;
+  cx: number;
+  cy: number;
+}
+
+let lastMainFocus: HTMLElement | null = null;
+
+export function getLastMainFocus(): HTMLElement | null {
+  return lastMainFocus;
+}
+
+export function clearLastMainFocus(): void {
+  lastMainFocus = null;
+}
+
+export function isVisibleFocusable(el: HTMLElement | null, root: HTMLElement = document.body): el is HTMLElement {
+  if (!el || !el.isConnected || !root.contains(el)) return false;
+  if (el.getAttribute('data-focusable') !== 'true' || el.hasAttribute('disabled')) return false;
+  return el.offsetWidth > 0 || el.offsetHeight > 0;
+}
+
+function focusElementInstant(el: HTMLElement): void {
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+}
+
+export function focusMainContent(): boolean {
+  const main = document.querySelector<HTMLElement>('.main-content');
+  if (!main) return false;
+  const activeCat = main.querySelector<HTMLElement>('.cat-item.active[data-focusable="true"]');
+  if (isVisibleFocusable(activeCat, main)) {
+    focusElementInstant(activeCat);
+    return true;
+  }
+  const first = main.querySelector<HTMLElement>('[data-focusable="true"]:not([disabled])');
+  if (isVisibleFocusable(first, main)) {
+    focusElementInstant(first);
+    return true;
+  }
+  return false;
+}
+
 function getActiveScopeRoot(): HTMLElement {
-  const scopes = Array.from(document.querySelectorAll<HTMLElement>('[data-focus-scope]'));
+  const scopes = document.querySelectorAll<HTMLElement>('[data-focus-scope]');
   if (scopes.length > 0) {
     return scopes[scopes.length - 1];
   }
   return document.body;
 }
 
-function getFocusableElements(root: HTMLElement): HTMLElement[] {
-  const nodes = Array.from(
-    root.querySelectorAll<HTMLElement>('[data-focusable="true"]:not([disabled])')
-  );
-  return nodes.filter((el) => {
+function getFocusableCandidates(root: HTMLElement): CandidateRect[] {
+  const nodes = root.querySelectorAll<HTMLElement>('[data-focusable="true"]:not([disabled])');
+  const out: CandidateRect[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (el.offsetWidth === 0 && el.offsetHeight === 0) continue;
     const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return false;
-    const style = window.getComputedStyle(el);
-    return style.visibility !== 'hidden' && style.display !== 'none';
-  });
+    if (rect.width === 0 || rect.height === 0) continue;
+    out.push({
+      el,
+      rect,
+      cx: rect.left + rect.width * 0.5,
+      cy: rect.top + rect.height * 0.5,
+    });
+  }
+  return out;
 }
 
-/**
- * Netflix-style 2D Geometric Spatial Navigation for TV D-Pad (Up/Down/Left/Right)
- */
-export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): boolean {
-  const root = getActiveScopeRoot();
-  const candidates = getFocusableElements(root);
-  if (candidates.length === 0) return false;
-
-  const active = document.activeElement as HTMLElement | null;
-  if (!active || !root.contains(active) || active.getAttribute('data-focusable') !== 'true') {
-    candidates[0].focus({ preventScroll: false });
-    candidates[0].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    return true;
-  }
-
-  const cur = active.getBoundingClientRect();
-  const cx = cur.left + cur.width / 2;
-  const cy = cur.top + cur.height / 2;
+function pickBestGeometric(
+  active: HTMLElement,
+  cur: DOMRect,
+  candidates: CandidateRect[],
+  direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'
+): HTMLElement | null {
+  const cx = cur.left + cur.width * 0.5;
+  const cy = cur.top + cur.height * 0.5;
 
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
 
-  for (const el of candidates) {
-    if (el === active) continue;
-    const r = el.getBoundingClientRect();
-    const ex = r.left + r.width / 2;
-    const ey = r.top + r.height / 2;
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (c.el === active) continue;
 
-    const dx = ex - cx;
-    const dy = ey - cy;
+    const dx = c.cx - cx;
+    const dy = c.cy - cy;
 
     let primary = 0;
     let secondary = 0;
@@ -221,7 +259,7 @@ export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): b
 
     if (!valid) continue;
 
-    // Strongly favor aligned items on the same row/column
+    const r = c.rect;
     const sameAxisBonus =
       (direction === 'LEFT' || direction === 'RIGHT') &&
       r.bottom > cur.top + 8 &&
@@ -236,13 +274,124 @@ export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): b
     const score = (primary + secondary * 2.6) * sameAxisBonus;
     if (score < bestScore) {
       bestScore = score;
-      best = el;
+      best = c.el;
+    }
+  }
+
+  return best;
+}
+
+function pickCategoryInPanel(panel: HTMLElement, referenceCy: number): HTMLElement | null {
+  const activeCat = panel.querySelector<HTMLElement>('.cat-item.active[data-focusable="true"]');
+  if (isVisibleFocusable(activeCat, panel)) {
+    return activeCat;
+  }
+  const cats = getFocusableCandidates(panel);
+  if (cats.length === 0) return null;
+  let closest = cats[0].el;
+  let minDist = Math.abs(cats[0].cy - referenceCy);
+  for (let i = 1; i < cats.length; i++) {
+    const d = Math.abs(cats[i].cy - referenceCy);
+    if (d < minDist) {
+      minDist = d;
+      closest = cats[i].el;
+    }
+  }
+  return closest;
+}
+
+/**
+ * Fast, zone-aware 2D Geometric Spatial Navigation for Samsung Tizen TV D-Pad
+ */
+export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): boolean {
+  const root = getActiveScopeRoot();
+  const active = document.activeElement as HTMLElement | null;
+
+  // Recover lost focus smartly (e.g. after closing a modal/player) — NEVER jump blindly to sidebar top!
+  if (!isVisibleFocusable(active, root)) {
+    if (root === document.body) {
+      if (isVisibleFocusable(lastMainFocus, root)) {
+        focusElementInstant(lastMainFocus);
+        return true;
+      }
+      if (focusMainContent()) return true;
+      const activeNav = document.querySelector<HTMLElement>('.sidebar .nav-btn.active[data-focusable="true"]');
+      if (isVisibleFocusable(activeNav, root)) {
+        focusElementInstant(activeNav);
+        return true;
+      }
+    }
+    const candidates = getFocusableCandidates(root);
+    if (candidates.length === 0) return false;
+    focusElementInstant(candidates[0].el);
+    return true;
+  }
+
+  const cur = active.getBoundingClientRect();
+  const curCy = cur.top + cur.height * 0.5;
+  const inSidebar = Boolean(active.closest('.sidebar'));
+
+  // Leaving Sidebar with RIGHT -> restore last focused content item or active category
+  if (inSidebar && direction === 'RIGHT') {
+    const main = document.querySelector<HTMLElement>('.main-content');
+    if (main && isVisibleFocusable(lastMainFocus, main)) {
+      focusElementInstant(lastMainFocus);
+      return true;
+    }
+    if (focusMainContent()) return true;
+  }
+
+  // Moving LEFT from first column of Movies/Series poster grid -> land on Categories panel first
+  if (direction === 'LEFT' && root === document.body) {
+    const posterGrid = active.closest<HTMLElement>('.poster-grid');
+    if (posterGrid) {
+      const gridCandidates = getFocusableCandidates(posterGrid);
+      const leftInGrid = pickBestGeometric(active, cur, gridCandidates, 'LEFT');
+      if (leftInGrid) {
+        focusElementInstant(leftInGrid);
+        return true;
+      }
+      const catPanel = posterGrid
+        .closest('.catalog-layout')
+        ?.querySelector<HTMLElement>('.panel-box');
+      if (catPanel) {
+        const targetCat = pickCategoryInPanel(catPanel, curCy);
+        if (targetCat) {
+          focusElementInstant(targetCat);
+          return true;
+        }
+      }
+    }
+
+    // Moving LEFT from Live TV channel list -> land on Live TV Categories column first
+    const liveLayout = active.closest<HTMLElement>('.live-layout');
+    if (liveLayout && active.classList.contains('channel-row')) {
+      const firstCol = liveLayout.querySelector<HTMLElement>('.panel-box');
+      if (firstCol && !firstCol.contains(active)) {
+        const targetCat = pickCategoryInPanel(firstCol, curCy);
+        if (targetCat) {
+          focusElementInstant(targetCat);
+          return true;
+        }
+      }
+    }
+  }
+
+  const candidates = getFocusableCandidates(root);
+  if (candidates.length === 0) return false;
+
+  let best = pickBestGeometric(active, cur, candidates, direction);
+
+  // Entering Sidebar with LEFT -> always land on the active section button (e.g. Filmler), not top!
+  if (best && direction === 'LEFT' && !inSidebar && best.closest('.sidebar')) {
+    const activeNav = document.querySelector<HTMLElement>('.sidebar .nav-btn.active[data-focusable="true"]');
+    if (isVisibleFocusable(activeNav, root)) {
+      best = activeNav;
     }
   }
 
   if (best) {
-    best.focus({ preventScroll: true });
-    best.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    focusElementInstant(best);
     return true;
   }
 
@@ -255,6 +404,23 @@ export function useGlobalSpatialNavigation(
 ): void {
   useEffect(() => {
     registerTizenRemoteKeys();
+
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        target.getAttribute('data-focusable') === 'true' &&
+        target.closest('.main-content') &&
+        !target.closest('[data-focus-scope]')
+      ) {
+        lastMainFocus = target;
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, []);
+
+  useEffect(() => {
     if (disabled) return;
 
     const handler = (e: KeyboardEvent) => {
@@ -285,8 +451,14 @@ export function useGlobalSpatialNavigation(
       }
 
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        // Allow UP/DOWN to escape single-line inputs smoothly on TV remote
-        if (action === 'UP' || action === 'DOWN') {
+        const isReadOnlyTvInput =
+          document.activeElement instanceof HTMLInputElement && document.activeElement.readOnly;
+        // Allow UP/DOWN (and LEFT/RIGHT on readOnly TV inputs) to navigate smoothly on TV remote
+        if (
+          action === 'UP' ||
+          action === 'DOWN' ||
+          (isReadOnlyTvInput && (action === 'LEFT' || action === 'RIGHT'))
+        ) {
           e.preventDefault();
           moveSpatialFocus(action);
         }

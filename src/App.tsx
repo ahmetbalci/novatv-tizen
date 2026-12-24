@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type {
   CatalogBundle,
@@ -39,7 +39,13 @@ import {
   loadCatalogForAccount,
 } from './services/xtreamApi';
 import { isTizenRuntime, parseIptvInput } from './services/urlParser';
-import { useGlobalSpatialNavigation } from './hooks/useRemoteControl';
+import {
+  clearLastMainFocus,
+  focusMainContent,
+  getLastMainFocus,
+  isVisibleFocusable,
+  useGlobalSpatialNavigation,
+} from './hooks/useRemoteControl';
 import { remoteClient } from './remote/remoteClient';
 import type { RemoteResult } from './remote/protocol';
 import { Sidebar } from './components/Sidebar';
@@ -90,6 +96,17 @@ export const App: React.FC = () => {
   const [activeLiveList, setActiveLiveList] = useState<LiveChannel[]>([]);
   const [exitOpen, setExitOpen] = useState(false);
   const [remoteSearchQuery, setRemoteSearchQuery] = useState('');
+  const focusBeforePlayerRef = useRef<HTMLElement | null>(null);
+
+  const handleSelectSection = useCallback((next: NavSection) => {
+    clearLastMainFocus();
+    setSection(next);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        focusMainContent();
+      });
+    });
+  }, []);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) || accounts[0],
@@ -155,13 +172,31 @@ export const App: React.FC = () => {
     setReloadTick((t) => t + 1);
   }, []);
 
+  const closePlayer = useCallback(() => {
+    setActivePlayerItem(null);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const target = isVisibleFocusable(focusBeforePlayerRef.current)
+          ? focusBeforePlayerRef.current
+          : isVisibleFocusable(getLastMainFocus())
+            ? getLastMainFocus()
+            : null;
+        if (target) {
+          target.focus({ preventScroll: true });
+        } else {
+          focusMainContent();
+        }
+      });
+    });
+  }, []);
+
   const handleBack = useCallback(() => {
     if (exitOpen) {
       setExitOpen(false);
       return;
     }
     if (activePlayerItem) {
-      setActivePlayerItem(null);
+      closePlayer();
       return;
     }
     if (detailMovie || detailSeries) {
@@ -170,16 +205,22 @@ export const App: React.FC = () => {
       return;
     }
     if (section !== 'home') {
-      setSection('home');
+      handleSelectSection('home');
     } else if (isTizenRuntime()) {
       setExitOpen(true);
     }
-  }, [exitOpen, activePlayerItem, detailMovie, detailSeries, section]);
+  }, [exitOpen, activePlayerItem, closePlayer, detailMovie, detailSeries, section, handleSelectSection]);
 
   useGlobalSpatialNavigation(handleBack, Boolean(activePlayerItem));
 
   const startPlaying = useCallback(
     (item: PlayableItem) => {
+      const cur = document.activeElement as HTMLElement | null;
+      if (cur && cur.closest('.main-content') && !cur.closest('[data-focus-scope]')) {
+        focusBeforePlayerRef.current = cur;
+      } else {
+        focusBeforePlayerRef.current = getLastMainFocus();
+      }
       setDetailMovie(null);
       setDetailSeries(null);
       setActivePlayerItem(item);
@@ -547,13 +588,12 @@ export const App: React.FC = () => {
 
   return (
     <>
-      {!activePlayerItem && (
-        <div className="app-shell">
-          <Sidebar
-            active={section}
-            accountName={activeAccount?.name || 'NovaTV'}
-            onSelect={setSection}
-          />
+      <div className="app-shell" style={activePlayerItem ? { display: 'none' } : undefined}>
+        <Sidebar
+          active={section}
+          accountName={activeAccount?.name || 'NovaTV'}
+          onSelect={handleSelectSection}
+        />
 
           <main className="main-content">
             {activeAccount?.type === 'demo' && section === 'home' && (
@@ -746,7 +786,6 @@ export const App: React.FC = () => {
             )}
           </main>
         </div>
-      )}
 
       {/* Detail Modal */}
       {(detailMovie || detailSeries) && !activePlayerItem && activeAccount && (
@@ -780,7 +819,7 @@ export const App: React.FC = () => {
           onProgressSave={handleProgressSave}
           onSwitchLiveChannel={(ch) => handlePlayLive(ch, activeLiveList)}
           onPlayNextEpisode={(next) => startPlaying(next)}
-          onClose={() => setActivePlayerItem(null)}
+          onClose={closePlayer}
         />
       )}
     </>

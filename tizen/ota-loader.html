@@ -150,7 +150,9 @@
             return res.json();
           })
           .then(function (manifest) {
-            if (manifest && manifest.js) {
+            var localTs = LOCAL_MANIFEST && LOCAL_MANIFEST.builtAt ? Date.parse(LOCAL_MANIFEST.builtAt) : 0;
+            var remoteTs = manifest && manifest.builtAt ? Date.parse(manifest.builtAt) : 0;
+            if (manifest && manifest.js && (!localTs || !remoteTs || remoteTs > localTs)) {
               bootRemote(manifest);
             } else {
               bootLocalFallback();

@@ -421,12 +421,10 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
 
           <div className="field-group">
             <label className="field-label">Hesap Adı</label>
-            <input
-              type="text"
-              data-focusable="true"
+            <TvSearchInput
               className="text-input"
               value={label}
-              onChange={(e) => setLabel(e.target.value)}
+              onChange={setLabel}
               placeholder="Örn: Salon S90D IPTV"
             />
           </div>
@@ -446,33 +444,32 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             <>
               <div className="field-group">
                 <label className="field-label">Sunucu Adresi (Host + Port)</label>
-                <input
-                  type="text"
-                  data-focusable="true"
+                <TvSearchInput
                   className="text-input"
                   value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
+                  onChange={setServerUrl}
+                  urlMode
                   placeholder="https://vip.realxiptv.xyz:8080"
                 />
               </div>
               <div className="field-group">
                 <label className="field-label">Kullanıcı Adı</label>
-                <input
-                  type="text"
-                  data-focusable="true"
+                <TvSearchInput
                   className="text-input"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={setUsername}
+                  urlMode
+                  placeholder="Kullanıcı adı"
                 />
               </div>
               <div className="field-group">
                 <label className="field-label">Şifre</label>
-                <input
-                  type="password"
-                  data-focusable="true"
+                <TvSearchInput
                   className="text-input"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={setPassword}
+                  urlMode
+                  placeholder="Şifre"
                 />
               </div>
             </>
