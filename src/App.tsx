@@ -70,6 +70,19 @@ const EMPTY_CATALOG: CatalogBundle = {
   sourceMode: 'demo',
 };
 
+const TvLiveClock: React.FC = () => {
+  const [timeStr, setTimeStr] = useState(() =>
+    new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+  );
+  useEffect(() => {
+    const id = setInterval(() => {
+      setTimeStr(new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
+    }, 15000);
+    return () => clearInterval(id);
+  }, []);
+  return <div className="tv-clock">{timeStr}</div>;
+};
+
 export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<IptvAccount[]>(() => loadAccounts());
   const [activeAccountId, setActiveAccountId] = useState<string>(() =>
@@ -554,6 +567,84 @@ export const App: React.FC = () => {
       ? favoriteKeys.has(`series:${detailSeries.id}`)
       : false;
 
+  const similarMovies = useMemo(() => {
+    if (!detailMovie) return [];
+    const sameCat = catalog.vodMovies.filter(
+      (m) => m.id !== detailMovie.id && m.categoryId === detailMovie.categoryId
+    );
+    const pool = sameCat.length >= 4 ? sameCat : catalog.vodMovies.filter((m) => m.id !== detailMovie.id);
+    return pool.slice(0, 10);
+  }, [detailMovie, catalog.vodMovies]);
+
+  const similarSeries = useMemo(() => {
+    if (!detailSeries) return [];
+    const sameCat = catalog.seriesList.filter(
+      (s) => s.id !== detailSeries.id && s.categoryId === detailSeries.categoryId
+    );
+    const pool = sameCat.length >= 4 ? sameCat : catalog.seriesList.filter((s) => s.id !== detailSeries.id);
+    return pool.slice(0, 10);
+  }, [detailSeries, catalog.seriesList]);
+
+  const playerFavKey = activePlayerItem
+    ? activePlayerItem.kind === 'series' && activePlayerItem.seriesId
+      ? `series:${activePlayerItem.seriesId}`
+      : activePlayerItem.key
+    : '';
+  const playerFavoriteActive = Boolean(playerFavKey && favoriteKeys.has(playerFavKey));
+
+  const handlePlayerToggleFavorite = useCallback(() => {
+    if (!activePlayerItem) return;
+    if (activePlayerItem.kind === 'live') {
+      const ch = catalog.liveChannels.find((c) => c.id === activePlayerItem.id);
+      if (ch) {
+        handleToggleFavoriteItem({
+          key: `live:${ch.id}`,
+          kind: 'live',
+          id: ch.id,
+          title: ch.name,
+          poster: ch.streamIcon,
+          categoryId: ch.categoryId,
+          addedAt: Date.now(),
+          live: ch,
+        });
+      }
+    } else if (activePlayerItem.kind === 'movie') {
+      const m = catalog.vodMovies.find((x) => x.id === activePlayerItem.id);
+      if (m) {
+        handleToggleFavoriteItem({
+          key: `movie:${m.id}`,
+          kind: 'movie',
+          id: m.id,
+          title: m.name,
+          poster: m.streamIcon,
+          backdrop: m.backdrop,
+          rating: m.rating,
+          year: m.year,
+          categoryId: m.categoryId,
+          addedAt: Date.now(),
+          movie: m,
+        });
+      }
+    } else if (activePlayerItem.kind === 'series' && activePlayerItem.seriesId) {
+      const s = catalog.seriesList.find((x) => x.id === activePlayerItem.seriesId);
+      if (s) {
+        handleToggleFavoriteItem({
+          key: `series:${s.id}`,
+          kind: 'series',
+          id: s.id,
+          title: s.name,
+          poster: s.cover,
+          backdrop: s.backdrop,
+          rating: s.rating,
+          year: s.releaseDate?.slice(0, 4),
+          categoryId: s.categoryId,
+          addedAt: Date.now(),
+          series: s,
+        });
+      }
+    }
+  }, [activePlayerItem, catalog, handleToggleFavoriteItem]);
+
   const handleModalToggleFavorite = () => {
     if (detailMovie) {
       handleToggleFavoriteItem({
@@ -589,6 +680,7 @@ export const App: React.FC = () => {
   return (
     <>
       <div className="app-shell" style={activePlayerItem ? { display: 'none' } : undefined}>
+        <TvLiveClock />
         <Sidebar
           active={section}
           accountName={activeAccount?.name || 'NovaTV'}
@@ -679,11 +771,12 @@ export const App: React.FC = () => {
                     continueWatching={continueWatching}
                     watchHistory={watchHistory}
                     favorites={favorites}
+                    progressMap={progressMap}
                     onPlayItem={startPlaying}
                     onPlayLive={(ch) => handlePlayLive(ch)}
                     onOpenMovie={setDetailMovie}
                     onOpenSeries={setDetailSeries}
-                    onNavigate={setSection}
+                    onNavigate={handleSelectSection}
                   />
                 )}
 
@@ -717,6 +810,7 @@ export const App: React.FC = () => {
                     mode="movies"
                     categories={catalog.vodCategories}
                     movies={catalog.vodMovies}
+                    progressMap={progressMap}
                     onSelectMovie={setDetailMovie}
                   />
                 )}
@@ -728,6 +822,7 @@ export const App: React.FC = () => {
                     mode="series"
                     categories={catalog.seriesCategories}
                     series={catalog.seriesList}
+                    progressMap={progressMap}
                     onSelectSeries={setDetailSeries}
                   />
                 )}
@@ -794,9 +889,19 @@ export const App: React.FC = () => {
           useDevProxy={playerSettings.useDevProxy}
           movie={detailMovie}
           series={detailSeries}
+          similarMovies={similarMovies}
+          similarSeries={similarSeries}
           progressMap={progressMap}
           isFavorite={modalFavoriteActive}
           onToggleFavorite={handleModalToggleFavorite}
+          onSelectSimilarMovie={(m) => {
+            setDetailSeries(null);
+            setDetailMovie(m);
+          }}
+          onSelectSimilarSeries={(s) => {
+            setDetailMovie(null);
+            setDetailSeries(s);
+          }}
           onPlay={startPlaying}
           onClose={() => {
             setDetailMovie(null);
@@ -811,10 +916,13 @@ export const App: React.FC = () => {
       {/* Fullscreen Video Player */}
       {activePlayerItem && (
         <VideoPlayerOverlay
+          account={activeAccount}
           item={activePlayerItem}
           liveChannels={activeLiveList}
           playerSettings={playerSettings}
           subtitleStyle={subtitleStyle}
+          isFavorite={playerFavoriteActive}
+          onToggleFavorite={handlePlayerToggleFavorite}
           onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
           onProgressSave={handleProgressSave}
           onSwitchLiveChannel={(ch) => handlePlayLive(ch, activeLiveList)}

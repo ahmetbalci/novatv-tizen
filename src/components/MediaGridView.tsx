@@ -8,7 +8,7 @@ import {
   Film,
   Filter,
 } from 'lucide-react';
-import type { Category, IptvAccount, SeriesItem, VodMovie } from '../types/iptv';
+import type { Category, IptvAccount, SeriesItem, VodMovie, WatchProgress } from '../types/iptv';
 import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
 import { mapKeyEventToAction } from '../hooks/useRemoteControl';
 import { SmartImage } from './SmartImage';
@@ -21,6 +21,7 @@ interface MediaGridViewProps {
   categories: Category[];
   movies?: VodMovie[];
   series?: SeriesItem[];
+  progressMap?: Record<string, WatchProgress>;
   onSelectMovie?: (movie: VodMovie) => void;
   onSelectSeries?: (series: SeriesItem) => void;
 }
@@ -201,17 +202,24 @@ const MoviePosterCard = React.memo<{
   account: IptvAccount;
   useDevProxy: boolean;
   movie: VodMovie;
+  progress?: WatchProgress;
   onSelect?: (movie: VodMovie) => void;
-}>(({ account, useDevProxy, movie, onSelect }) => {
+}>(({ account, useDevProxy, movie, progress, onSelect }) => {
   const recover = useCallback(
     () => resolvePosterFromDetail(account, useDevProxy, 'movie', movie),
     [account, useDevProxy, movie]
   );
+  const meta = getSortMeta(movie);
+  const pct =
+    progress && !progress.completed && progress.duration > 0
+      ? Math.min(100, Math.max(4, (progress.position / progress.duration) * 100))
+      : 0;
+
   return (
     <button
       type="button"
       data-focusable="true"
-      className="poster-card"
+      className="poster-card cinematic"
       onClick={() => onSelect?.(movie)}
     >
       <div className="poster-thumb">
@@ -222,12 +230,24 @@ const MoviePosterCard = React.memo<{
           alt={movie.name}
           variant="poster"
         />
+        <div className="poster-scrim" />
+        {meta.isUhd && <span className="poster-uhd-badge">4K UHD</span>}
         {movie.rating && <span className="poster-rating">★ {movie.rating}</span>}
+        {progress?.completed && (
+          <span className="poster-watched-badge" title="İzlendi">
+            <Check size={13} strokeWidth={3} />
+          </span>
+        )}
+        {pct > 0 && (
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+        )}
       </div>
       <div className="poster-meta">
         <div className="poster-title">{movie.name}</div>
         <div className="poster-sub">
-          {movie.year || movie.categoryName || movie.containerExtension.toUpperCase()}
+          {movie.year || meta.year || movie.categoryName || movie.containerExtension.toUpperCase()}
         </div>
       </div>
     </button>
@@ -244,11 +264,12 @@ const SeriesPosterCard = React.memo<{
     () => resolvePosterFromDetail(account, useDevProxy, 'series', item),
     [account, useDevProxy, item]
   );
+  const meta = getSortMeta(item);
   return (
     <button
       type="button"
       data-focusable="true"
-      className="poster-card"
+      className="poster-card cinematic"
       onClick={() => onSelect?.(item)}
     >
       <div className="poster-thumb">
@@ -259,12 +280,14 @@ const SeriesPosterCard = React.memo<{
           alt={item.name}
           variant="poster"
         />
+        <div className="poster-scrim" />
+        {meta.isUhd && <span className="poster-uhd-badge">4K UHD</span>}
         {item.rating && <span className="poster-rating">★ {item.rating}</span>}
       </div>
       <div className="poster-meta">
         <div className="poster-title">{item.name}</div>
         <div className="poster-sub">
-          {item.year || item.releaseDate?.slice(0, 4) || item.categoryName || 'Dizi'}
+          {item.year || item.releaseDate?.slice(0, 4) || meta.year || item.categoryName || 'Dizi'}
         </div>
       </div>
     </button>
@@ -363,6 +386,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   categories,
   movies = [],
   series = [],
+  progressMap,
   onSelectMovie,
   onSelectSeries,
 }) => {
@@ -589,6 +613,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
                     account={account}
                     useDevProxy={useDevProxy}
                     movie={m}
+                    progress={progressMap?.[`movie:${m.id}`]}
                     onSelect={onSelectMovie}
                   />
                 ))

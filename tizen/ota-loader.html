@@ -24,33 +24,57 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 20px;
-        background: radial-gradient(circle at 50% 35%, rgba(229, 9, 20, 0.14), #040407 60%);
+        gap: 22px;
+        background: radial-gradient(circle at 50% 42%, rgba(229, 9, 20, 0.22), #040407 58%);
       }
-      .ota-logo {
-        width: 84px;
-        height: 84px;
-        border-radius: 20px;
-        background: linear-gradient(135deg, #ff2a3c, #9e0411);
+      @keyframes splashRise {
+        from { opacity: 0; transform: scale(0.9); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      .ota-logo-img {
+        width: 184px;
+        height: 184px;
+        border-radius: 36px;
+        object-fit: cover;
+        box-shadow: 0 22px 64px rgba(229, 9, 20, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.14);
+        animation: splashRise 420ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .ota-wordmark {
         display: flex;
+        flex-direction: column;
         align-items: center;
-        justify-content: center;
-        font-size: 46px;
+        gap: 4px;
+        animation: splashRise 520ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .ota-brand {
+        font-size: 32px;
         font-weight: 900;
-        box-shadow: 0 12px 36px rgba(229, 9, 20, 0.45);
+        letter-spacing: 5px;
+        color: #ffffff;
+      }
+      .ota-sub {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 4px;
+        color: #ff2a3c;
+        text-transform: uppercase;
       }
       .ota-status {
-        font-size: 18px;
-        color: #a2a7b8;
+        font-size: 15px;
+        color: #8f96ab;
         font-weight: 600;
+        margin-top: 6px;
       }
     </style>
   </head>
   <body>
     <div id="root">
       <div class="ota-splash">
-        <div class="ota-logo">N</div>
-        <div id="ota-status" class="ota-status">NovaTV başlatılıyor...</div>
+        <img src="./icon.png" alt="NovaTV" class="ota-logo-img" />
+        <div class="ota-wordmark">
+          <div class="ota-sub">CINEMA 4K OLED</div>
+        </div>
+        <div id="ota-status" class="ota-status">Başlatılıyor...</div>
       </div>
     </div>
 

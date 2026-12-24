@@ -3,17 +3,20 @@ import {
   ArrowLeft,
   Check,
   FastForward,
+  Heart,
   List,
   Maximize2,
   Pause,
   Play,
-  Radio,
   Rewind,
   SkipForward,
   Subtitles,
   Volume2,
+  X,
 } from 'lucide-react';
 import type {
+  EpgEntry,
+  IptvAccount,
   LiveChannel,
   PlayableItem,
   PlayerSettings,
@@ -26,6 +29,7 @@ import type {
   PlayerEngine,
   StreamStats,
 } from '../player/types';
+import { fetchShortEpg } from '../services/xtreamApi';
 import { isTizenRuntime } from '../services/urlParser';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
 import { remoteClient } from '../remote/remoteClient';
@@ -33,10 +37,13 @@ import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 import { TvSearchInput } from './TvKeyboard';
 
 interface VideoPlayerOverlayProps {
+  account?: IptvAccount;
   item: PlayableItem;
   liveChannels?: LiveChannel[];
   playerSettings: PlayerSettings;
   subtitleStyle: SubtitleStyle;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
   onUpdateSubtitleStyle: (next: SubtitleStyle) => void;
   onProgressSave: (item: PlayableItem, position: number, duration: number) => void;
   onSwitchLiveChannel?: (channel: LiveChannel) => void;
@@ -60,10 +67,13 @@ function formatClock(seconds: number): string {
 }
 
 export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
+  account,
   item,
   liveChannels = [],
   playerSettings,
   subtitleStyle,
+  isFavorite = false,
+  onToggleFavorite,
   onUpdateSubtitleStyle,
   onProgressSave,
   onSwitchLiveChannel,
@@ -117,6 +127,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     playerSettings.aspectRatio
   );
   const [showNextBanner, setShowNextBanner] = useState(false);
+  const [nextDismissed, setNextDismissed] = useState(false);
+  const [nextCountdown, setNextCountdown] = useState(10);
+  const [zappingVisible, setZappingVisible] = useState(false);
+  const [zappingEpg, setZappingEpg] = useState<EpgEntry[]>([]);
+  const [toastMsg, setToastMsg] = useState('');
+  const zappingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zappedSwitchRef = useRef(false);
 
   const useAvPlay = isTizenRuntime() && Boolean(window.webapis?.avplay);
 
@@ -287,11 +305,60 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [osdVisible, drawer, errorMsg, item.kind]);
 
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), 2200);
+  }, []);
+
+  const handleToggleFav = useCallback(() => {
+    if (!onToggleFavorite) return;
+    onToggleFavorite();
+    showToast(isFavorite ? 'Favorilerden çıkarıldı' : 'Favorilere eklendi');
+  }, [onToggleFavorite, isFavorite, showToast]);
+
   useEffect(() => {
     return () => {
       if (scrubCommitTimerRef.current) clearTimeout(scrubCommitTimerRef.current);
+      if (zappingTimerRef.current) clearTimeout(zappingTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Netflix-style 10-second auto-countdown for Next Episode
+  useEffect(() => {
+    if (!showNextBanner || nextDismissed || !item.nextEpisode || !onPlayNextEpisode) {
+      return;
+    }
+    setNextCountdown(10);
+    const interval = setInterval(() => {
+      setNextCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          onPlayNextEpisode(item.nextEpisode!);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [showNextBanner, nextDismissed, item.nextEpisode, onPlayNextEpisode]);
+
+  // Fetch Now & Next EPG when showing Live TV compact zapping bar
+  useEffect(() => {
+    if (item.kind !== 'live' || !account || !zappingVisible) return;
+    let cancelled = false;
+    fetchShortEpg(account, item.id, playerSettings.useDevProxy, 2)
+      .then((entries) => {
+        if (!cancelled) setZappingEpg(entries);
+      })
+      .catch(() => {
+        if (!cancelled) setZappingEpg([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [account, item.kind, item.id, playerSettings.useDevProxy, zappingVisible]);
 
   // Body transparency for Samsung AVPlay hardware video plane behind HTML OSD
   useEffect(() => {
@@ -309,7 +376,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     setPlaybackState('loading');
     setSubtitleCue('');
     setShowNextBanner(false);
+    setNextDismissed(false);
+    setNextCountdown(10);
+    setZappingEpg([]);
     lastSavedSecRef.current = 0;
+
+    if (zappedSwitchRef.current && item.kind === 'live') {
+      zappedSwitchRef.current = false;
+      setOsdVisible(false);
+      setZappingVisible(true);
+      if (zappingTimerRef.current) clearTimeout(zappingTimerRef.current);
+      zappingTimerRef.current = setTimeout(() => setZappingVisible(false), 3800);
+    }
 
     const engine = createPlayerEngine(videoRef.current, {
       onStateChange: (state) => setPlaybackState(state),
@@ -325,7 +403,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           onProgressSave(item, cur, dur);
         }
 
-        if (item.nextEpisode && dur > 60 && dur - cur <= 25) {
+        if (item.nextEpisode && dur > 60 && dur - cur <= 20) {
           setShowNextBanner(true);
         }
       },
@@ -390,10 +468,13 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       const idx = liveChannels.findIndex((c) => c.id === item.id);
       if (idx < 0) return;
       const nextIdx = (idx + delta + liveChannels.length) % liveChannels.length;
+      zappedSwitchRef.current = !osdVisible && drawer === 'none';
       onSwitchLiveChannel(liveChannels[nextIdx]);
-      revealOsd();
+      if (osdVisible || drawer !== 'none') {
+        revealOsd();
+      }
     },
-    [item, liveChannels, onSwitchLiveChannel, revealOsd]
+    [item, liveChannels, onSwitchLiveChannel, osdVisible, drawer, revealOsd]
   );
 
   const cycleAspectRatio = useCallback(() => {
@@ -644,11 +725,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         else openDrawer('subtitle');
         return;
       }
+      if (action === 'YELLOW') {
+        handleToggleFav();
+        return;
+      }
       if (action === 'BLUE') {
         cycleAspectRatio();
         return;
       }
       if (action === 'INFO') {
+        setZappingVisible(false);
         setOsdVisible((v) => !v);
         return;
       }
@@ -747,6 +833,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     stepScrub,
     commitScrub,
     cancelScrub,
+    handleToggleFav,
   ]);
 
   const handleVideoMouseDown = () => {
@@ -933,41 +1020,129 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         </div>
       )}
 
-      {/* Next Episode Card */}
-      {showNextBanner && item.nextEpisode && onPlayNextEpisode && (
+      {/* Player Toast Notification (e.g. Favorite toggled) */}
+      {toastMsg && (
+        <div className="player-toast">
+          <Heart
+            size={17}
+            color="#ff2a3c"
+            fill={toastMsg.includes('eklendi') ? '#ff2a3c' : 'none'}
+          />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {/* Live TV Compact Zapping Mini-Bar (Now & Next without dimming full screen) */}
+      {zappingVisible && !osdVisible && drawer === 'none' && item.kind === 'live' && (
+        <div className="zapping-bar">
+          <SmartImage
+            src={item.poster}
+            alt={item.title}
+            variant="logo"
+            className="channel-logo"
+            style={{ width: 72, height: 48 }}
+            fallback={
+              <ChannelBadgeFallback
+                name={item.title}
+                style={{ width: 72, height: 48, fontSize: 13, borderRadius: 10 }}
+              />
+            }
+          />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="badge badge-accent">● CANLI</span>
+              <span
+                style={{
+                  fontSize: 22,
+                  fontWeight: 800,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {item.title}
+              </span>
+              {item.subtitle && (
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  {item.subtitle}
+                </span>
+              )}
+            </div>
+            {zappingEpg.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 20,
+                  marginTop: 6,
+                  fontSize: 13,
+                  color: '#d4d9e8',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                <span>
+                  <strong style={{ color: '#ff2a3c' }}>Şu an:</strong> {zappingEpg[0].title}
+                </span>
+                {zappingEpg[1] && (
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    <strong>Sonraki:</strong> {zappingEpg[1].title}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <div
+            style={{
+              fontSize: 20,
+              fontWeight: 800,
+              color: 'rgba(255,255,255,0.86)',
+              fontVariantNumeric: 'tabular-nums',
+              flexShrink: 0,
+            }}
+          >
+            {new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
+          </div>
+        </div>
+      )}
+
+      {/* Next Episode Auto-Countdown Card */}
+      {showNextBanner && !nextDismissed && item.nextEpisode && onPlayNextEpisode && (
         <div
-          style={{
-            position: 'absolute',
-            right: 48,
-            bottom: 156,
-            zIndex: 38,
-            padding: 18,
-            borderRadius: 16,
-            background: 'rgba(14, 15, 24, 0.94)',
-            border: '1px solid var(--border-strong)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 16,
-            boxShadow: '0 16px 40px rgba(0,0,0,0.8)',
-          }}
+          className="next-ep-card"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
-          <div>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
-              Sonraki Bölüm Hazır
-            </div>
-            <div style={{ fontSize: 16, fontWeight: 800, marginTop: 3 }}>
-              {item.nextEpisode.subtitle || item.nextEpisode.title}
-            </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#ff2a3c', textTransform: 'uppercase', letterSpacing: 0.8 }}>
+              Sonraki Bölüm ({nextCountdown} sn)
+            </span>
+            <button
+              type="button"
+              data-focusable="true"
+              className="btn btn-ghost btn-sm"
+              style={{ height: 30, padding: '0 10px' }}
+              onClick={() => setNextDismissed(true)}
+            >
+              <X size={14} /> İptal
+            </button>
+          </div>
+          <div style={{ fontSize: 17, fontWeight: 800 }}>
+            {item.nextEpisode.subtitle || item.nextEpisode.title}
+          </div>
+          <div className="next-ep-progress">
+            <div
+              className="next-ep-progress-fill"
+              style={{ width: `${Math.max(0, Math.min(100, ((10 - nextCountdown) / 10) * 100))}%` }}
+            />
           </div>
           <button
             type="button"
             data-focusable="true"
-            className="btn btn-primary btn-sm"
+            className="btn btn-primary"
             onClick={() => onPlayNextEpisode(item.nextEpisode!)}
           >
-            <SkipForward size={16} /> Oynat
+            <SkipForward size={17} /> Şimdi Oynat
           </button>
         </div>
       )}
@@ -1154,6 +1329,23 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               >
                 <Subtitles size={18} /> Altyazı ({subtitleTracks.length})
               </button>
+
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  className="btn btn-ghost"
+                  onClick={handleToggleFav}
+                  title="Sarı Tuş / F"
+                >
+                  <Heart
+                    size={18}
+                    color={isFavorite ? '#ff2a3c' : '#ffffff'}
+                    fill={isFavorite ? '#ff2a3c' : 'none'}
+                  />
+                  {isFavorite ? 'Favori' : 'Favorile'}
+                </button>
+              )}
 
               <button
                 type="button"

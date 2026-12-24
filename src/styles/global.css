@@ -210,6 +210,7 @@ body.legacy-tv [data-focusable='true']:focus {
 }
 
 .nav-btn {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -238,9 +239,20 @@ body.legacy-tv [data-focusable='true']:focus {
 }
 
 .nav-btn.active {
-  background: rgba(229, 9, 20, 0.16);
-  border-color: rgba(229, 9, 20, 0.45);
+  background: rgba(229, 9, 20, 0.14);
+  border-color: rgba(229, 9, 20, 0.35);
   color: #ffffff;
+}
+
+.nav-btn.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3.5px;
+  border-radius: 0 4px 4px 0;
+  background: var(--accent-bright);
 }
 
 .nav-btn:focus {
@@ -292,6 +304,24 @@ body.legacy-tv [data-focusable='true']:focus {
   box-shadow: 0 0 8px var(--success);
 }
 
+/* Floating TV Live Clock (top-right corner) */
+.tv-clock {
+  position: fixed;
+  top: 18px;
+  right: 32px;
+  z-index: 45;
+  padding: 6px 14px;
+  border-radius: 99px;
+  background: rgba(8, 9, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(247, 248, 250, 0.88);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
 /* Main Content */
 .main-content {
   flex: 1;
@@ -313,12 +343,21 @@ body.legacy-tv [data-focusable='true']:focus {
   font-size: 14px;
 }
 
-/* Hero Billboard */
+/* Hero Billboard — Cinematic Netflix Spotlight */
+@keyframes heroFade {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .hero-section {
   position: relative;
   width: 100%;
-  min-height: 520px;
-  padding: 56px 48px 44px;
+  min-height: 540px;
+  padding: 56px 48px 46px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -339,7 +378,8 @@ body.legacy-tv [data-focusable='true']:focus {
   background-size: cover;
   background-position: center 20%;
   transform: scale(1.03);
-  filter: brightness(0.68);
+  filter: brightness(0.72);
+  animation: heroFade 280ms ease-out;
 }
 
 .hero-scrim {
@@ -504,14 +544,14 @@ body.legacy-tv [data-focusable='true']:focus {
   padding: 10px 6px 18px;
 }
 
-/* Poster Card (Netflix 2:3) */
+/* Poster Card (Full-Bleed Netflix 2:3 Cinema Poster) */
 .poster-card {
   position: relative;
-  width: 196px;
+  width: 200px;
   flex-shrink: 0;
   border-radius: var(--radius-md);
   background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   overflow: hidden;
   cursor: pointer;
   padding: 0;
@@ -536,6 +576,51 @@ body.legacy-tv [data-focusable='true']:focus {
   display: block;
 }
 
+.poster-scrim {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 56%;
+  background: linear-gradient(
+    0deg,
+    rgba(4, 4, 8, 0.96) 0%,
+    rgba(4, 4, 8, 0.72) 48%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.poster-uhd-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(4, 4, 8, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+}
+
+.poster-watched-badge {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(34, 197, 94, 0.92);
+  color: #05070a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 900;
+}
+
 .poster-fallback {
   width: 100%;
   height: 100%;
@@ -556,7 +641,7 @@ body.legacy-tv [data-focusable='true']:focus {
   right: 10px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.78);
+  background: rgba(0, 0, 0, 0.82);
   color: var(--gold);
   font-size: 12px;
   font-weight: 700;
@@ -568,7 +653,7 @@ body.legacy-tv [data-focusable='true']:focus {
   left: 10px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(229, 9, 20, 0.9);
+  background: rgba(229, 9, 20, 0.92);
   color: #ffffff;
   font-size: 11px;
   font-weight: 800;
@@ -576,7 +661,19 @@ body.legacy-tv [data-focusable='true']:focus {
 }
 
 .poster-meta {
-  padding: 12px;
+  position: relative;
+  padding: 10px 12px 12px;
+  background: #0d0f17;
+}
+
+.poster-card.cinematic .poster-meta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 10px 12px 12px;
+  background: transparent;
+  z-index: 2;
 }
 
 .poster-title {
@@ -585,15 +682,46 @@ body.legacy-tv [data-focusable='true']:focus {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
 .poster-sub {
-  margin-top: 4px;
+  margin-top: 3px;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: #c2c7d6;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Netflix Top 10 Numbered Rail */
+.top10-item {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  flex-shrink: 0;
+  padding-left: 58px;
+}
+
+.top10-rank {
+  position: absolute;
+  left: 0;
+  bottom: -10px;
+  font-size: 132px;
+  font-weight: 900;
+  line-height: 0.84;
+  letter-spacing: -8px;
+  color: #090a10;
+  -webkit-text-stroke: 3.5px rgba(255, 255, 255, 0.58);
+  pointer-events: none;
+  user-select: none;
+  z-index: 1;
+}
+
+.top10-item .poster-card {
+  position: relative;
+  z-index: 2;
+  width: 184px;
 }
 
 /* Wide Continue Watching / Live Card (16:9) */
@@ -1376,6 +1504,78 @@ body.legacy-tv [data-focusable='true']:focus {
   right: auto;
   width: 460px;
   animation: drawerSlideLeft 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Live TV Compact Zapping Bar (bottom-only Now & Next banner on CH±) */
+.zapping-bar {
+  position: absolute;
+  left: 48px;
+  right: 48px;
+  bottom: 36px;
+  z-index: 36;
+  padding: 18px 26px;
+  border-radius: 18px;
+  background: rgba(8, 9, 15, 0.93);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.85);
+  animation: modalPopIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+/* Player Toast (e.g. Favorite toggled) */
+.player-toast {
+  position: absolute;
+  top: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 55;
+  padding: 10px 22px;
+  border-radius: 99px;
+  background: rgba(12, 13, 20, 0.95);
+  border: 1px solid rgba(229, 9, 20, 0.6);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.78);
+  pointer-events: none;
+}
+
+/* Next Episode Auto-Countdown Card */
+.next-ep-card {
+  position: absolute;
+  right: 48px;
+  bottom: 156px;
+  z-index: 38;
+  width: 420px;
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: rgba(10, 11, 18, 0.96);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.85);
+  animation: modalPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.next-ep-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.next-ep-progress-fill {
+  height: 100%;
+  background: var(--accent-bright);
+  transition: width 950ms linear;
 }
 
 .track-option {

@@ -1,5 +1,17 @@
-import React, { useMemo } from 'react';
-import { Clapperboard, Clock, Film, Heart, Info, Play, Star, Tv } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Clapperboard,
+  Clock,
+  Film,
+  Flame,
+  Heart,
+  Info,
+  Play,
+  Sparkles,
+  Star,
+  Tv,
+} from 'lucide-react';
 import type {
   CatalogBundle,
   FavoriteItem,
@@ -12,7 +24,7 @@ import type {
   WatchProgress,
 } from '../types/iptv';
 import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
-import { SmartImage } from './SmartImage';
+import { ChannelBadgeFallback, SmartImage } from './SmartImage';
 
 interface HomeViewProps {
   account: IptvAccount;
@@ -21,11 +33,43 @@ interface HomeViewProps {
   continueWatching: WatchProgress[];
   watchHistory: WatchProgress[];
   favorites: FavoriteItem[];
+  progressMap: Record<string, WatchProgress>;
   onPlayItem: (item: PlayableItem) => void;
   onPlayLive: (channel: LiveChannel) => void;
   onOpenMovie: (movie: VodMovie) => void;
   onOpenSeries: (series: SeriesItem) => void;
   onNavigate: (section: NavSection) => void;
+}
+
+type SpotlightEntry =
+  | { kind: 'movie'; item: VodMovie }
+  | { kind: 'series'; item: SeriesItem };
+
+const RE_YEAR = /\b(19\d\d|20\d\d)\b/;
+const RE_UHD = /\b(4k|uhd|2160p|hdr)\b/i;
+
+function quickYear(item: VodMovie | SeriesItem): number {
+  const direct = Number(item.year || (item.releaseDate ? item.releaseDate.slice(0, 4) : 0));
+  if (direct >= 1900 && direct <= 2030) return direct;
+  const m = RE_YEAR.exec(item.name);
+  return m ? Number(m[1]) : 0;
+}
+
+function quickRating(item: VodMovie | SeriesItem): number {
+  if (item.ratingNum && item.ratingNum > 0) return item.ratingNum;
+  const n = Number(item.rating);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function quickAdded(item: VodMovie | SeriesItem): number {
+  if (item.addedTimestamp && item.addedTimestamp > 0) return item.addedTimestamp;
+  if ('added' in item && item.added) return Number(item.added) || 0;
+  if ('lastModified' in item && item.lastModified) return Number(item.lastModified) || 0;
+  return 0;
+}
+
+function isUhdItem(item: VodMovie | SeriesItem): boolean {
+  return RE_UHD.test(item.name) || (item.categoryName ? RE_UHD.test(item.categoryName) : false);
 }
 
 function formatRemaining(pos: number, dur: number): string {
@@ -41,43 +85,215 @@ export const HomeView: React.FC<HomeViewProps> = ({
   continueWatching,
   watchHistory,
   favorites,
+  progressMap,
   onPlayItem,
   onPlayLive,
   onOpenMovie,
   onOpenSeries,
   onNavigate,
 }) => {
-  const hero = useMemo(() => {
-    const featuredMovie =
-      catalog.vodMovies.find((m) => m.backdrop || m.streamIcon) || catalog.vodMovies[0];
-    const featuredSeries =
-      catalog.seriesList.find((s) => s.backdrop || s.cover) || catalog.seriesList[0];
+  // Curate smart Netflix-style rails in a single fast pass (no heavy regex loops!)
+  const curated = useMemo(() => {
+    const movieScored = catalog.vodMovies.map((item) => ({
+      item,
+      year: quickYear(item),
+      rating: quickRating(item),
+      added: quickAdded(item),
+      uhd: isUhdItem(item),
+      hasArt: Boolean(item.backdrop || item.streamIcon),
+    }));
 
-    if (featuredSeries && featuredSeries.backdrop) {
-      return { kind: 'series' as const, item: featuredSeries };
-    }
-    if (featuredMovie) {
-      return { kind: 'movie' as const, item: featuredMovie };
-    }
-    if (featuredSeries) {
-      return { kind: 'series' as const, item: featuredSeries };
-    }
-    return null;
-  }, [catalog.vodMovies, catalog.seriesList]);
+    const seriesScored = catalog.seriesList.map((item) => ({
+      item,
+      year: quickYear(item),
+      rating: quickRating(item),
+      added: quickAdded(item),
+      uhd: isUhdItem(item),
+      hasArt: Boolean(item.backdrop || item.cover),
+    }));
 
-  const topMovies = useMemo(() => catalog.vodMovies.slice(0, 18), [catalog.vodMovies]);
-  const topSeries = useMemo(() => catalog.seriesList.slice(0, 18), [catalog.seriesList]);
-  const topLive = useMemo(() => catalog.liveChannels.slice(0, 16), [catalog.liveChannels]);
+    const newestMovies = [...movieScored]
+      .sort((a, b) => b.year - a.year || b.added - a.added)
+      .slice(0, 18)
+      .map((x) => x.item);
+
+    const newestSeries = [...seriesScored]
+      .sort((a, b) => b.year - a.year || b.added - a.added)
+      .slice(0, 18)
+      .map((x) => x.item);
+
+    const uhdMovies = movieScored
+      .filter((x) => x.uhd)
+      .sort((a, b) => b.year - a.year || b.rating - a.rating)
+      .slice(0, 16)
+      .map((x) => x.item);
+
+    // Top 10: highest-rated recent titles with artwork
+    const topPool: Array<{ entry: SpotlightEntry; score: number }> = [];
+    for (const m of movieScored) {
+      if (!m.hasArt) continue;
+      if (m.rating >= 6.8 || m.year >= 2024) {
+        topPool.push({
+          entry: { kind: 'movie', item: m.item },
+          score: m.rating * 10 + (m.year >= 2024 ? 14 : m.year >= 2022 ? 6 : 0) + (m.item.backdrop ? 4 : 0),
+        });
+      }
+    }
+    for (const s of seriesScored) {
+      if (!s.hasArt) continue;
+      if (s.rating >= 6.8 || s.year >= 2024) {
+        topPool.push({
+          entry: { kind: 'series', item: s.item },
+          score: s.rating * 10 + (s.year >= 2024 ? 14 : s.year >= 2022 ? 6 : 0) + (s.item.backdrop ? 4 : 0),
+        });
+      }
+    }
+    topPool.sort((a, b) => b.score - a.score);
+    const top10 = topPool.slice(0, 10).map((x) => x.entry);
+
+    const initialHero: SpotlightEntry | null =
+      top10[0] ||
+      (newestMovies[0] ? { kind: 'movie', item: newestMovies[0] } : null) ||
+      (newestSeries[0] ? { kind: 'series', item: newestSeries[0] } : null);
+
+    return {
+      initialHero,
+      top10,
+      newestMovies,
+      newestSeries,
+      uhdMovies,
+      topLive: catalog.liveChannels.slice(0, 16),
+    };
+  }, [catalog.vodMovies, catalog.seriesList, catalog.liveChannels]);
+
+  const [spotlight, setSpotlight] = useState<SpotlightEntry | null>(curated.initialHero);
+  const spotlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setSpotlight(curated.initialHero);
+  }, [curated.initialHero]);
+
+  useEffect(() => {
+    return () => {
+      if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
+    };
+  }, []);
+
+  // Debounced dynamic Spotlight update (220ms) so fast D-pad browsing has zero stutter
+  const previewSpotlight = useCallback((entry: SpotlightEntry) => {
+    if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
+    spotlightTimerRef.current = setTimeout(() => {
+      setSpotlight((prev) =>
+        prev && prev.kind === entry.kind && prev.item.id === entry.item.id ? prev : entry
+      );
+    }, 220);
+  }, []);
+
+  const hero = spotlight || curated.initialHero;
+  const heroKey = hero ? `${hero.kind}:${hero.item.id}` : 'none';
+  const heroYear = hero
+    ? hero.kind === 'movie'
+      ? hero.item.year || (quickYear(hero.item) || undefined)
+      : hero.item.releaseDate?.slice(0, 4) || (quickYear(hero.item) || undefined)
+    : undefined;
+  const heroUhd = hero ? isUhdItem(hero.item) : false;
+
+  const renderMovieCard = (movie: VodMovie, extraClass = '') => {
+    const prog = progressMap[`movie:${movie.id}`];
+    const pct =
+      prog && !prog.completed && prog.duration > 0
+        ? Math.min(100, Math.max(4, (prog.position / prog.duration) * 100))
+        : 0;
+    const uhd = isUhdItem(movie);
+
+    return (
+      <button
+        key={movie.id}
+        type="button"
+        data-focusable="true"
+        className={`poster-card cinematic ${extraClass}`.trim()}
+        onFocus={() => previewSpotlight({ kind: 'movie', item: movie })}
+        onClick={() => onOpenMovie(movie)}
+      >
+        <div className="poster-thumb">
+          <SmartImage
+            src={getCachedPoster(account.id, 'movie', movie.id) || movie.streamIcon}
+            secondarySrc={movie.backdrop}
+            onRecoverSrc={() => resolvePosterFromDetail(account, useDevProxy, 'movie', movie)}
+            alt={movie.name}
+            variant="poster"
+          />
+          <div className="poster-scrim" />
+          {uhd && <span className="poster-uhd-badge">4K UHD</span>}
+          {movie.rating && <span className="poster-rating">★ {movie.rating}</span>}
+          {prog?.completed && (
+            <span className="poster-watched-badge" title="İzlendi">
+              <Check size={13} strokeWidth={3} />
+            </span>
+          )}
+          {pct > 0 && (
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+        </div>
+        <div className="poster-meta">
+          <div className="poster-title">{movie.name}</div>
+          <div className="poster-sub">
+            {movie.year || quickYear(movie) || movie.categoryName || 'Film'}
+          </div>
+        </div>
+      </button>
+    );
+  };
+
+  const renderSeriesCard = (ser: SeriesItem, extraClass = '') => {
+    const uhd = isUhdItem(ser);
+    return (
+      <button
+        key={ser.id}
+        type="button"
+        data-focusable="true"
+        className={`poster-card cinematic ${extraClass}`.trim()}
+        onFocus={() => previewSpotlight({ kind: 'series', item: ser })}
+        onClick={() => onOpenSeries(ser)}
+      >
+        <div className="poster-thumb">
+          <SmartImage
+            src={getCachedPoster(account.id, 'series', ser.id) || ser.cover}
+            secondarySrc={ser.backdrop}
+            onRecoverSrc={() => resolvePosterFromDetail(account, useDevProxy, 'series', ser)}
+            alt={ser.name}
+            variant="poster"
+          />
+          <div className="poster-scrim" />
+          {uhd && <span className="poster-uhd-badge">4K UHD</span>}
+          {ser.rating && <span className="poster-rating">★ {ser.rating}</span>}
+        </div>
+        <div className="poster-meta">
+          <div className="poster-title">{ser.name}</div>
+          <div className="poster-sub">
+            {ser.year || ser.releaseDate?.slice(0, 4) || quickYear(ser) || ser.categoryName || 'Dizi'}
+          </div>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <div>
       {hero && (
         <section className="hero-section">
           <SmartImage
+            key={heroKey}
             src={
               hero.kind === 'movie'
-                ? hero.item.backdrop || hero.item.streamIcon
-                : hero.item.backdrop || hero.item.cover
+                ? hero.item.backdrop ||
+                  getCachedPoster(account.id, 'movie', hero.item.id) ||
+                  hero.item.streamIcon
+                : hero.item.backdrop ||
+                  getCachedPoster(account.id, 'series', hero.item.id) ||
+                  hero.item.cover
             }
             alt={hero.item.name}
             variant="backdrop"
@@ -90,16 +306,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <span className="badge badge-accent">
                 {hero.kind === 'movie' ? 'ÖNE ÇIKAN FİLM' : 'ÖNE ÇIKAN DİZİ'}
               </span>
+              {heroUhd && <span className="badge">4K HDR</span>}
               {hero.item.rating && (
                 <span className="badge badge-gold">
                   <Star size={13} fill="currentColor" /> {hero.item.rating}
                 </span>
               )}
-              {(hero.kind === 'movie' ? hero.item.year : hero.item.releaseDate?.slice(0, 4)) && (
-                <span className="badge">
-                  {hero.kind === 'movie' ? hero.item.year : hero.item.releaseDate?.slice(0, 4)}
-                </span>
-              )}
+              {heroYear && <span className="badge">{heroYear}</span>}
               {hero.item.genre && <span className="badge">{hero.item.genre}</span>}
             </div>
 
@@ -107,7 +320,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
             <p className="hero-plot">
               {hero.item.plot ||
-                'Yüksek çözünürlüklü OLED sinema deneyimi, çoklu ses (dublaj) ve gelişmiş altyazı kontrolüyle hemen izle.'}
+                '4K OLED sinema deneyimi, çoklu ses (dublaj) ve gelişmiş altyazı kontrolüyle hemen izle.'}
             </p>
 
             <div className="hero-actions">
@@ -231,7 +444,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   key={fav.key}
                   type="button"
                   data-focusable="true"
-                  className="poster-card"
+                  className="poster-card cinematic"
+                  onFocus={() => {
+                    if (fav.kind === 'movie' && fav.movie) {
+                      previewSpotlight({ kind: 'movie', item: fav.movie });
+                    } else if (fav.kind === 'series' && fav.series) {
+                      previewSpotlight({ kind: 'series', item: fav.series });
+                    }
+                  }}
                   onClick={() => {
                     if (fav.kind === 'live' && fav.live) onPlayLive(fav.live);
                     else if (fav.kind === 'movie' && fav.movie) onOpenMovie(fav.movie);
@@ -240,6 +460,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 >
                   <div className="poster-thumb">
                     <SmartImage src={fav.poster} alt={fav.title} variant="poster" />
+                    <div className="poster-scrim" />
                     <span className="poster-kind-badge">
                       {fav.kind === 'live' ? 'CANLI' : fav.kind === 'movie' ? 'FİLM' : 'DİZİ'}
                     </span>
@@ -255,8 +476,95 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </section>
         )}
 
+        {/* Netflix Signature Top 10 Rail */}
+        {curated.top10.length >= 3 && (
+          <section>
+            <div className="rail-header">
+              <h2 className="rail-title">
+                <Flame size={21} color="#ff2a3c" /> Bugün Öne Çıkan Top 10
+              </h2>
+            </div>
+            <div className="rail-row" style={{ gap: 22 }}>
+              {curated.top10.map((entry, idx) => (
+                <div key={`top10-${entry.kind}-${entry.item.id}`} className="top10-item">
+                  <span className="top10-rank">{idx + 1}</span>
+                  {entry.kind === 'movie'
+                    ? renderMovieCard(entry.item)
+                    : renderSeriesCard(entry.item)}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Yeni Çıkan Filmler */}
+        {curated.newestMovies.length > 0 && (
+          <section>
+            <div className="rail-header">
+              <h2 className="rail-title">
+                <Film size={20} color="#ff2a3c" /> Yeni Çıkan Filmler
+              </h2>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onNavigate('movies')}
+              >
+                Tüm Filmler ({catalog.vodMovies.length})
+              </button>
+            </div>
+            <div className="rail-row">
+              {curated.newestMovies.map((movie) => renderMovieCard(movie))}
+            </div>
+          </section>
+        )}
+
+        {/* Popüler & Yeni Diziler */}
+        {curated.newestSeries.length > 0 && (
+          <section>
+            <div className="rail-header">
+              <h2 className="rail-title">
+                <Clapperboard size={20} color="#ff2a3c" /> Yeni & Popüler Diziler
+              </h2>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onNavigate('series')}
+              >
+                Tüm Diziler ({catalog.seriesList.length})
+              </button>
+            </div>
+            <div className="rail-row">
+              {curated.newestSeries.map((ser) => renderSeriesCard(ser))}
+            </div>
+          </section>
+        )}
+
+        {/* 4K / UHD Sinema Seçkisi (OLED Showcase) */}
+        {curated.uhdMovies.length >= 3 && (
+          <section>
+            <div className="rail-header">
+              <h2 className="rail-title">
+                <Sparkles size={20} color="#f5c518" /> 4K UHD Sinema Seçkisi
+              </h2>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onNavigate('movies')}
+              >
+                Tüm Filmler
+              </button>
+            </div>
+            <div className="rail-row">
+              {curated.uhdMovies.map((movie) => renderMovieCard(movie))}
+            </div>
+          </section>
+        )}
+
         {/* Canlı TV Hızlı Erişim */}
-        {topLive.length > 0 && (
+        {curated.topLive.length > 0 && (
           <section>
             <div className="rail-header">
               <h2 className="rail-title">
@@ -272,7 +580,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             </div>
             <div className="rail-row">
-              {topLive.map((ch) => (
+              {curated.topLive.map((ch) => (
                 <button
                   key={ch.id}
                   type="button"
@@ -281,110 +589,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onPlayLive(ch)}
                 >
                   <div className="wide-thumb">
-                    <SmartImage src={ch.streamIcon} alt={ch.name} variant="logo" />
+                    <SmartImage
+                      src={ch.streamIcon}
+                      alt={ch.name}
+                      variant="logo"
+                      fallback={
+                        <ChannelBadgeFallback
+                          name={ch.name}
+                          style={{ width: '100%', height: '100%', fontSize: 22, borderRadius: 0 }}
+                        />
+                      }
+                    />
                     <span className="poster-kind-badge">CANLI • #{ch.num}</span>
                   </div>
                   <div className="poster-meta">
                     <div className="poster-title">{ch.name}</div>
                     <div className="poster-sub">{ch.categoryName || 'Canlı Yayın'}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Popüler Filmler */}
-        {topMovies.length > 0 && (
-          <section>
-            <div className="rail-header">
-              <h2 className="rail-title">
-                <Film size={20} color="#ff2a3c" /> Filmler
-              </h2>
-              <button
-                type="button"
-                data-focusable="true"
-                className="btn btn-ghost btn-sm"
-                onClick={() => onNavigate('movies')}
-              >
-                Tüm Filmler ({catalog.vodMovies.length})
-              </button>
-            </div>
-            <div className="rail-row">
-              {topMovies.map((movie) => (
-                <button
-                  key={movie.id}
-                  type="button"
-                  data-focusable="true"
-                  className="poster-card"
-                  onClick={() => onOpenMovie(movie)}
-                >
-                  <div className="poster-thumb">
-                    <SmartImage
-                      src={getCachedPoster(account.id, 'movie', movie.id) || movie.streamIcon}
-                      secondarySrc={movie.backdrop}
-                      onRecoverSrc={() =>
-                        resolvePosterFromDetail(account, useDevProxy, 'movie', movie)
-                      }
-                      alt={movie.name}
-                      variant="poster"
-                    />
-                    {movie.rating && <span className="poster-rating">★ {movie.rating}</span>}
-                  </div>
-                  <div className="poster-meta">
-                    <div className="poster-title">{movie.name}</div>
-                    <div className="poster-sub">
-                      {movie.year || movie.categoryName || 'Film'}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Diziler */}
-        {topSeries.length > 0 && (
-          <section>
-            <div className="rail-header">
-              <h2 className="rail-title">
-                <Clapperboard size={20} color="#ff2a3c" /> Diziler
-              </h2>
-              <button
-                type="button"
-                data-focusable="true"
-                className="btn btn-ghost btn-sm"
-                onClick={() => onNavigate('series')}
-              >
-                Tüm Diziler ({catalog.seriesList.length})
-              </button>
-            </div>
-            <div className="rail-row">
-              {topSeries.map((ser) => (
-                <button
-                  key={ser.id}
-                  type="button"
-                  data-focusable="true"
-                  className="poster-card"
-                  onClick={() => onOpenSeries(ser)}
-                >
-                  <div className="poster-thumb">
-                    <SmartImage
-                      src={getCachedPoster(account.id, 'series', ser.id) || ser.cover}
-                      secondarySrc={ser.backdrop}
-                      onRecoverSrc={() =>
-                        resolvePosterFromDetail(account, useDevProxy, 'series', ser)
-                      }
-                      alt={ser.name}
-                      variant="poster"
-                    />
-                    {ser.rating && <span className="poster-rating">★ {ser.rating}</span>}
-                  </div>
-                  <div className="poster-meta">
-                    <div className="poster-title">{ser.name}</div>
-                    <div className="poster-sub">
-                      {ser.releaseDate?.slice(0, 4) || ser.categoryName || 'Dizi'}
-                    </div>
                   </div>
                 </button>
               ))}

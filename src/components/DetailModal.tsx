@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Heart, Play, RotateCcw, Star, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Heart, Play, RotateCcw, Sparkles, Star, X } from 'lucide-react';
 import type {
   IptvAccount,
   PlayableItem,
@@ -23,9 +23,13 @@ interface DetailModalProps {
   useDevProxy: boolean;
   movie?: VodMovie | null;
   series?: SeriesItem | null;
+  similarMovies?: VodMovie[];
+  similarSeries?: SeriesItem[];
   progressMap: Record<string, WatchProgress>;
   isFavorite: boolean;
   onToggleFavorite: () => void;
+  onSelectSimilarMovie?: (movie: VodMovie) => void;
+  onSelectSimilarSeries?: (series: SeriesItem) => void;
   onPlay: (item: PlayableItem) => void;
   onClose: () => void;
 }
@@ -41,9 +45,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   useDevProxy,
   movie,
   series,
+  similarMovies = [],
+  similarSeries = [],
   progressMap,
   isFavorite,
   onToggleFavorite,
+  onSelectSimilarMovie,
+  onSelectSimilarSeries,
   onPlay,
   onClose,
 }) => {
@@ -92,6 +100,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    if (modalCardRef.current) modalCardRef.current.scrollTop = 0;
     if (movie) {
       setMovieInfo(movie);
       setSeriesDetail(null);
@@ -122,7 +131,28 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               );
             }
             if (detail.seasons.length > 0) {
-              setSelectedSeason(detail.seasons[0]);
+              // Auto-select the season where user last watched an episode!
+              let bestSeason = detail.seasons[0];
+              let latestUpdate = 0;
+              for (let sIdx = 0; sIdx < detail.seasons.length; sIdx++) {
+                const sNum = detail.seasons[sIdx];
+                const eps = detail.episodes[sNum] || [];
+                for (let eIdx = 0; eIdx < eps.length; eIdx++) {
+                  const ep = eps[eIdx];
+                  const p = progressMap[`series:${detail.info.id}:s${ep.seasonNum}e${ep.episodeNum}`];
+                  if (p && p.updatedAt > latestUpdate) {
+                    latestUpdate = p.updatedAt;
+                    if (p.completed) {
+                      if (eIdx + 1 < eps.length) bestSeason = sNum;
+                      else if (sIdx + 1 < detail.seasons.length) bestSeason = detail.seasons[sIdx + 1];
+                      else bestSeason = sNum;
+                    } else {
+                      bestSeason = sNum;
+                    }
+                  }
+                }
+              }
+              setSelectedSeason(bestSeason);
             }
           }
         })
@@ -217,6 +247,58 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   };
 
   const seasonEpisodes = seriesDetail?.episodes[selectedSeason] || [];
+
+  // Smart Series Resume: find most recently watched episode (resume it, or jump to the next episode if completed!)
+  const smartSeriesTarget = useMemo(() => {
+    if (!seriesDetail || seriesDetail.seasons.length === 0) return null;
+    type FlatEp = { seasonNum: number; ep: SeriesEpisode; seasonEps: SeriesEpisode[]; epIdx: number };
+    const flat: FlatEp[] = [];
+    for (const sNum of seriesDetail.seasons) {
+      const eps = seriesDetail.episodes[sNum] || [];
+      eps.forEach((ep, epIdx) => flat.push({ seasonNum: sNum, ep, seasonEps: eps, epIdx }));
+    }
+    if (flat.length === 0) return null;
+
+    let bestIdx = -1;
+    let latestUpdate = 0;
+    let bestProg: WatchProgress | null = null;
+    for (let i = 0; i < flat.length; i++) {
+      const f = flat[i];
+      const p = progressMap[`series:${seriesDetail.info.id}:s${f.ep.seasonNum}e${f.ep.episodeNum}`];
+      if (p && p.updatedAt > latestUpdate) {
+        latestUpdate = p.updatedAt;
+        bestIdx = i;
+        bestProg = p;
+      }
+    }
+
+    if (bestIdx >= 0 && bestProg) {
+      if (!bestProg.completed && bestProg.position > 15) {
+        const cur = flat[bestIdx];
+        return {
+          ...cur,
+          label: `S${cur.ep.seasonNum} B${cur.ep.episodeNum}'ten Devam Et (${formatMin(bestProg.position)})`,
+        };
+      }
+      if (bestProg.completed && bestIdx + 1 < flat.length) {
+        const nxt = flat[bestIdx + 1];
+        return {
+          ...nxt,
+          label: `S${nxt.ep.seasonNum} B${nxt.ep.episodeNum}'i Oynat`,
+        };
+      }
+    }
+
+    const first = seasonEpisodes[0];
+    if (!first) return null;
+    return {
+      seasonNum: selectedSeason,
+      ep: first,
+      seasonEps: seasonEpisodes,
+      epIdx: 0,
+      label: `${selectedSeason}. Sezon 1. Bölümü Oynat`,
+    };
+  }, [seriesDetail, progressMap, seasonEpisodes, selectedSeason]);
 
   return (
     <div
@@ -324,16 +406,24 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </>
               )}
 
-              {seriesDetail && seasonEpisodes.length > 0 && (
+              {smartSeriesTarget && (
                 <button
                   type="button"
                   data-focusable="true"
                   className="btn btn-primary"
                   autoFocus
-                  onClick={() => onPlay(buildEpisodePlayable(seasonEpisodes[0], seasonEpisodes, 0))}
+                  onClick={() =>
+                    onPlay(
+                      buildEpisodePlayable(
+                        smartSeriesTarget.ep,
+                        smartSeriesTarget.seasonEps,
+                        smartSeriesTarget.epIdx
+                      )
+                    )
+                  }
                 >
                   <Play size={18} fill="currentColor" />
-                  {selectedSeason}. Sezon 1. Bölümü Oynat
+                  {smartSeriesTarget.label}
                 </button>
               )}
 
@@ -489,6 +579,96 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+          )}
+          {/* Netflix "More Like This" (Similar Movies / Series) */}
+          {movieInfo && similarMovies.length > 0 && onSelectSimilarMovie && (
+            <div style={{ marginTop: 28 }}>
+              <h3
+                style={{
+                  margin: '0 0 14px',
+                  fontSize: 18,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <Sparkles size={18} color="#ff2a3c" /> Bunları da Beğenebilirsin
+              </h3>
+              <div className="rail-row" style={{ padding: '6px 2px 12px' }}>
+                {similarMovies.map((sim) => (
+                  <button
+                    key={sim.id}
+                    type="button"
+                    data-focusable="true"
+                    className="poster-card cinematic"
+                    style={{ width: 162 }}
+                    onClick={() => onSelectSimilarMovie(sim)}
+                  >
+                    <div className="poster-thumb">
+                      <SmartImage
+                        src={sim.streamIcon}
+                        secondarySrc={sim.backdrop}
+                        alt={sim.name}
+                        variant="poster"
+                      />
+                      <div className="poster-scrim" />
+                      {sim.rating && <span className="poster-rating">★ {sim.rating}</span>}
+                    </div>
+                    <div className="poster-meta">
+                      <div className="poster-title">{sim.name}</div>
+                      <div className="poster-sub">{sim.year || sim.categoryName || 'Film'}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {series && similarSeries.length > 0 && onSelectSimilarSeries && (
+            <div style={{ marginTop: 28 }}>
+              <h3
+                style={{
+                  margin: '0 0 14px',
+                  fontSize: 18,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <Sparkles size={18} color="#ff2a3c" /> Bunları da Beğenebilirsin
+              </h3>
+              <div className="rail-row" style={{ padding: '6px 2px 12px' }}>
+                {similarSeries.map((sim) => (
+                  <button
+                    key={sim.id}
+                    type="button"
+                    data-focusable="true"
+                    className="poster-card cinematic"
+                    style={{ width: 162 }}
+                    onClick={() => onSelectSimilarSeries(sim)}
+                  >
+                    <div className="poster-thumb">
+                      <SmartImage
+                        src={sim.cover}
+                        secondarySrc={sim.backdrop}
+                        alt={sim.name}
+                        variant="poster"
+                      />
+                      <div className="poster-scrim" />
+                      {sim.rating && <span className="poster-rating">★ {sim.rating}</span>}
+                    </div>
+                    <div className="poster-meta">
+                      <div className="poster-title">{sim.name}</div>
+                      <div className="poster-sub">
+                        {sim.year || sim.releaseDate?.slice(0, 4) || sim.categoryName || 'Dizi'}
+                      </div>
+                    </div>
+                  </button>
+                ))}
               </div>
             </div>
           )}
