@@ -8,4 +8,8 @@ dist-tizen/
 .DS_Store
 Thumbs.db
 tizen/local-account.txt
+installer-win/bin/
+installer-win/obj/
+installer-win/out/
+
 

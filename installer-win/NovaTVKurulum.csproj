@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>NovaTV-Kurulum</AssemblyName>
+    <RootNamespace>NovaTVKurulum</RootNamespace>
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Product>NovaTV Samsung TV Kurulum Sihirbazı</Product>
+    <Company>NovaTV</Company>
+    <Description>Samsung Tizen Smart TV için tek tıkla NovaTV (Cinema 4K) kurulum, denetim ve sertifika aracı</Description>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\vd_tizen_dev_author_ca.cer" />
+    <EmbeddedResource Include="Resources\vd_tizen_dev_public2.crt" />
+    <Resource Include="Resources\app.ico" />
+  </ItemGroup>
+
+</Project>
