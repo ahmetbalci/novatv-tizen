@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import * as babel from '@babel/core';
 import postcssCssVariables from 'postcss-css-variables';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { execSync } from 'node:child_process';
@@ -17,7 +18,32 @@ function readLocalGitCommit(): string {
   }
 }
 
+const VERSION_BASE_COMMITS = 18;
+function readAppVersion(): string {
+  let pkgVersion = '1.0.1';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+      version?: string;
+    };
+    if (pkg.version) pkgVersion = pkg.version;
+  } catch {
+    // Ignore
+  }
+  const baseParts = pkgVersion.split('.');
+  const majorMinor = `${baseParts[0] || '1'}.${baseParts[1] || '0'}`;
+  try {
+    const count = Number(execSync('git rev-list --count HEAD').toString().trim());
+    if (Number.isFinite(count) && count > VERSION_BASE_COMMITS) {
+      return `${majorMinor}.${count - VERSION_BASE_COMMITS}`;
+    }
+  } catch {
+    // Ignore
+  }
+  return pkgVersion;
+}
+
 const APP_COMMIT = readLocalGitCommit();
+const APP_VERSION = readAppVersion();
 
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
 const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, rejectUnauthorized: false });
@@ -322,6 +348,7 @@ export default defineConfig({
   base: './',
   define: {
     __APP_COMMIT__: JSON.stringify(APP_COMMIT),
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
   plugins: [react(), iptvDevProxyPlugin(), tizenLegacyTranspilePlugin()],
   css: {

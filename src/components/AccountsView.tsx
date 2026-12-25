@@ -232,9 +232,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               }}
             >
               {otaResult.status === 'update-available' && otaResult.remote
-                ? `Yeni sürüm hazır! (${otaResult.remote.commit}) — Yeniden başlatarak hemen geçebilirsin.`
+                ? `Yeni sürüm hazır! (v${otaResult.remote.version} • ${otaResult.remote.commit}) — Yeniden başlatarak hemen geçebilirsin.`
                 : otaResult.status === 'up-to-date' && otaResult.remote
-                  ? `Uygulama en güncel sürümde (${otaResult.remote.commit}).`
+                  ? `Uygulama en güncel sürümde (v${otaResult.remote.version} • ${otaResult.remote.commit}).`
                   : otaResult.error || 'Güncelleme kontrol edilemedi.'}
             </div>
           )}

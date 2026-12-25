@@ -18,6 +18,7 @@ export interface ActiveOtaState {
 }
 
 declare const __APP_COMMIT__: string | undefined;
+declare const __APP_VERSION__: string | undefined;
 
 declare global {
   interface Window {
@@ -32,9 +33,10 @@ export function getActiveOtaState(): ActiveOtaState {
     return window.__NOVATV_OTA__;
   }
   const injectedCommit = typeof __APP_COMMIT__ === 'string' && __APP_COMMIT__ ? __APP_COMMIT__ : 'local';
+  const injectedVersion = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.1';
   return {
     source: 'web',
-    version: '1.0.0',
+    version: injectedVersion,
     commit: injectedCommit,
     builtAt: '',
     remoteBaseUrl: OTA_BASE_URL,

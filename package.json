@@ -1,7 +1,7 @@
 {
   "name": "novatv-tizen",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Netflix-style IPTV Player for Samsung Tizen TV (QE55S90DAEXTK) with AVPlay & Web Player",
   "type": "module",
   "scripts": {

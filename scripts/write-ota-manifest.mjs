@@ -32,8 +32,24 @@ if (!commit) {
   }
 }
 
+// Auto-increment patch version on every commit (base commit 18 -> next commit is v1.0.1, then v1.0.2, ...)
+const VERSION_BASE_COMMITS = 18;
+function computeAppVersion() {
+  const baseParts = (pkg.version || '1.0.0').split('.');
+  const majorMinor = `${baseParts[0] || '1'}.${baseParts[1] || '0'}`;
+  try {
+    const count = Number(execSync('git rev-list --count HEAD', { cwd: rootDir }).toString().trim());
+    if (Number.isFinite(count) && count > VERSION_BASE_COMMITS) {
+      return `${majorMinor}.${count - VERSION_BASE_COMMITS}`;
+    }
+  } catch {
+    // Fallback to package.json version
+  }
+  return pkg.version || '1.0.1';
+}
+
 const manifest = {
-  version: pkg.version || '1.0.0',
+  version: computeAppVersion(),
   commit,
   builtAt: new Date().toISOString(),
   js: jsMatch[1],
