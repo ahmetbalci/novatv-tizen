@@ -1448,7 +1448,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             {subtitleTracks.every((t) => !t.active) && <Check size={18} color="#ff2a3c" />}
           </button>
 
-          {subtitleTracks.map((track) => (
+          {[...subtitleTracks]
+            .sort((a, b) => {
+              const rank = (lang: string) => (lang === 'tr' ? 0 : lang === 'en' ? 1 : lang === 'und' ? 3 : 2);
+              return rank(a.language) - rank(b.language);
+            })
+            .map((track) => (
             <button
               key={track.id}
               type="button"
