@@ -63,7 +63,10 @@ jobs:
         run: npm ci
 
       - name: Build TV app and generate OTA manifest
-        run: npm run build:ota
+        run: |
+          npm run build:ota
+          mkdir -p dist/tizen
+          cp tizen/config.xml tizen/icon.png tizen/ota-loader.html dist/tizen/
 
       - name: Build Android Phone Remote APK (NovaTV-Kumanda.apk)
         shell: bash

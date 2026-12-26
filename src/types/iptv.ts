@@ -60,6 +60,7 @@ export interface VodMovie {
   duration?: string;
   added?: string;
   addedTimestamp?: number;
+  tmdbId?: string;
   streamUrl?: string;
 }
 
@@ -80,6 +81,7 @@ export interface SeriesItem {
   genre?: string;
   lastModified?: string;
   addedTimestamp?: number;
+  tmdbId?: string;
 }
 
 export interface SeriesEpisode {

@@ -53,6 +53,7 @@ import { HomeView } from './components/HomeView';
 import { LiveTvView } from './components/LiveTvView';
 import { MediaGridView } from './components/MediaGridView';
 import { DetailModal } from './components/DetailModal';
+import { ActorModal } from './components/ActorModal';
 import { FavoritesView } from './components/FavoritesView';
 import { SearchView } from './components/SearchView';
 import { AccountsView } from './components/AccountsView';
@@ -105,6 +106,7 @@ export const App: React.FC = () => {
 
   const [detailMovie, setDetailMovie] = useState<VodMovie | null>(null);
   const [detailSeries, setDetailSeries] = useState<SeriesItem | null>(null);
+  const [selectedActor, setSelectedActor] = useState<string | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<PlayableItem | null>(null);
   const [activeLiveList, setActiveLiveList] = useState<LiveChannel[]>([]);
   const [exitOpen, setExitOpen] = useState(false);
@@ -212,6 +214,10 @@ export const App: React.FC = () => {
       closePlayer();
       return;
     }
+    if (selectedActor) {
+      setSelectedActor(null);
+      return;
+    }
     if (detailMovie || detailSeries) {
       setDetailMovie(null);
       setDetailSeries(null);
@@ -222,7 +228,7 @@ export const App: React.FC = () => {
     } else if (isTizenRuntime()) {
       setExitOpen(true);
     }
-  }, [exitOpen, activePlayerItem, closePlayer, detailMovie, detailSeries, section, handleSelectSection]);
+  }, [exitOpen, activePlayerItem, closePlayer, selectedActor, detailMovie, detailSeries, section, handleSelectSection]);
 
   useGlobalSpatialNavigation(handleBack, Boolean(activePlayerItem));
 
@@ -234,6 +240,7 @@ export const App: React.FC = () => {
       } else {
         focusBeforePlayerRef.current = getLastMainFocus();
       }
+      setSelectedActor(null);
       setDetailMovie(null);
       setDetailSeries(null);
       setActivePlayerItem(item);
@@ -894,6 +901,7 @@ export const App: React.FC = () => {
           progressMap={progressMap}
           isFavorite={modalFavoriteActive}
           onToggleFavorite={handleModalToggleFavorite}
+          onSelectActor={setSelectedActor}
           onSelectSimilarMovie={(m) => {
             setDetailSeries(null);
             setDetailMovie(m);
@@ -904,9 +912,31 @@ export const App: React.FC = () => {
           }}
           onPlay={startPlaying}
           onClose={() => {
+            setSelectedActor(null);
             setDetailMovie(null);
             setDetailSeries(null);
           }}
+        />
+      )}
+
+      {/* Actor Filmography Modal (shows all movies & series in user's IPTV catalog!) */}
+      {selectedActor && !activePlayerItem && activeAccount && (
+        <ActorModal
+          actorName={selectedActor}
+          account={activeAccount}
+          useDevProxy={playerSettings.useDevProxy}
+          catalog={catalog}
+          onSelectMovie={(m) => {
+            setSelectedActor(null);
+            setDetailSeries(null);
+            setDetailMovie(m);
+          }}
+          onSelectSeries={(s) => {
+            setSelectedActor(null);
+            setDetailMovie(null);
+            setDetailSeries(s);
+          }}
+          onClose={() => setSelectedActor(null)}
         />
       )}
 

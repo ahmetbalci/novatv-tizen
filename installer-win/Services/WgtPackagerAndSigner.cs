@@ -1,6 +1,9 @@
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -23,14 +26,50 @@ public sealed class PackagedWgtResult
 /// </summary>
 public sealed class WgtPackagerAndSigner
 {
-    private static readonly HttpClient Http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(30)
-    };
+    private static readonly HttpClient Http = CreateReliableHttpClient();
 
-    static WgtPackagerAndSigner()
+    private static HttpClient CreateReliableHttpClient()
     {
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("NovaTV-Kurulum/1.0");
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectCallback = async (context, ct) =>
+            {
+                var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct).ConfigureAwait(false);
+                // Prefer IPv4 first to avoid 20s+ IPv6 stalls on some Turkish ISPs
+                var ordered = addresses
+                    .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+                    .ToArray();
+
+                Exception? lastErr = null;
+                foreach (var addr in ordered)
+                {
+                    var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(addr, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        socket.Dispose();
+                        lastErr = ex;
+                    }
+                }
+                throw lastErr ?? new SocketException((int)SocketError.HostNotFound);
+            }
+        };
+
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(90)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("NovaTV-Kurulum/1.0");
+        return client;
     }
 
     public async Task<PackagedWgtResult> DownloadAndSignWgtAsync(
@@ -49,10 +88,11 @@ public sealed class WgtPackagerAndSigner
             Directory.Delete(pkgDir, recursive: true);
         Directory.CreateDirectory(Path.Combine(pkgDir, "assets"));
 
-        // 1. Download latest OTA manifest from GitHub Pages
+        // 1. Download latest OTA manifest from GitHub Pages (with retry)
         log("GitHub Pages'den en güncel NovaTV manifesti indiriliyor...");
         var manifestUrl = $"{NetworkDiagnostics.OtaBaseUrl}/ota-manifest.json?t={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
-        var manifestJson = (await Http.GetStringAsync(manifestUrl, ct)).Trim();
+        var manifestBytes = await DownloadBytesWithRetryAsync(new[] { manifestUrl }, "ota-manifest.json", log, ct);
+        var manifestJson = Encoding.UTF8.GetString(manifestBytes).Trim();
 
         string jsRel, cssRel, commit;
         using (var doc = JsonDocument.Parse(manifestJson))
@@ -69,22 +109,54 @@ public sealed class WgtPackagerAndSigner
         await File.WriteAllTextAsync(Path.Combine(pkgDir, "ota-manifest.json"), manifestJson, new UTF8Encoding(false), ct);
 
         log($"Uygulama paketi indiriliyor ({commit}): {jsRel}");
-        await DownloadFileAsync($"{NetworkDiagnostics.OtaBaseUrl}/{jsRel}", Path.Combine(pkgDir, jsRel.Replace('/', Path.DirectorySeparatorChar)), ct);
+        var jsBytes = await DownloadBytesWithRetryAsync(new[] { $"{NetworkDiagnostics.OtaBaseUrl}/{jsRel}" }, jsRel, log, ct);
+        await WriteFileBytesAsync(Path.Combine(pkgDir, jsRel.Replace('/', Path.DirectorySeparatorChar)), jsBytes, ct);
 
         if (!string.IsNullOrWhiteSpace(cssRel))
         {
             log($"Stil dosyası indiriliyor: {cssRel}");
-            await DownloadFileAsync($"{NetworkDiagnostics.OtaBaseUrl}/{cssRel}", Path.Combine(pkgDir, cssRel.Replace('/', Path.DirectorySeparatorChar)), ct);
+            var cssBytes = await DownloadBytesWithRetryAsync(new[] { $"{NetworkDiagnostics.OtaBaseUrl}/{cssRel}" }, cssRel, log, ct);
+            await WriteFileBytesAsync(Path.Combine(pkgDir, cssRel.Replace('/', Path.DirectorySeparatorChar)), cssBytes, ct);
         }
 
-        // 2. Download Tizen shell files directly from GitHub main branch
-        log("Tizen yapılandırma dosyaları (config.xml, icon.png, ota-loader.html) indiriliyor...");
-        var configXml = await Http.GetStringAsync($"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/config.xml", ct);
+        // 2. Get Tizen shell files (GitHub Pages -> raw.githubusercontent -> embedded EXE fallback)
+        log("Tizen yapılandırma dosyaları (config.xml, icon.png, ota-loader.html) hazırlanıyor...");
+        var configBytes = await DownloadOrEmbeddedAsync(
+            new[]
+            {
+                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/config.xml",
+                $"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/config.xml"
+            },
+            "NovaTVKurulum.Tizen.config.xml",
+            "config.xml",
+            log,
+            ct);
+        var configXml = Encoding.UTF8.GetString(configBytes);
         await File.WriteAllTextAsync(Path.Combine(pkgDir, "config.xml"), configXml, new UTF8Encoding(false), ct);
 
-        await DownloadFileAsync($"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/icon.png", Path.Combine(pkgDir, "icon.png"), ct);
+        var iconBytes = await DownloadOrEmbeddedAsync(
+            new[]
+            {
+                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/icon.png",
+                $"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/icon.png"
+            },
+            "NovaTVKurulum.Tizen.icon.png",
+            "icon.png",
+            log,
+            ct);
+        await WriteFileBytesAsync(Path.Combine(pkgDir, "icon.png"), iconBytes, ct);
 
-        var loaderHtml = await Http.GetStringAsync($"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/ota-loader.html", ct);
+        var loaderBytes = await DownloadOrEmbeddedAsync(
+            new[]
+            {
+                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/ota-loader.html",
+                $"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/ota-loader.html"
+            },
+            "NovaTVKurulum.Tizen.ota-loader.html",
+            "ota-loader.html",
+            log,
+            ct);
+        var loaderHtml = Encoding.UTF8.GetString(loaderBytes);
         string m3uJson = JsonSerializer.Serialize((optionalM3uUrl ?? "").Trim());
         var indexHtml = loaderHtml
             .Replace("__LOCAL_MANIFEST_JSON__", manifestJson)
@@ -255,14 +327,77 @@ public sealed class WgtPackagerAndSigner
         }
     }
 
-    private static async Task DownloadFileAsync(string url, string destPath, CancellationToken ct)
+    private static async Task WriteFileBytesAsync(string destPath, byte[] bytes, CancellationToken ct)
     {
         var dir = Path.GetDirectoryName(destPath);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var bytes = await Http.GetByteArrayAsync(url, ct);
         await File.WriteAllBytesAsync(destPath, bytes, ct);
+    }
+
+    private static async Task<byte[]> DownloadBytesWithRetryAsync(
+        string[] urls,
+        string label,
+        Action<string> log,
+        CancellationToken ct)
+    {
+        Exception? lastErr = null;
+        foreach (var url in urls)
+        {
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
+                    resp.EnsureSuccessStatusCode();
+                    return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastErr = ex;
+                    log($"  ! {label} indirilemedi (deneme {attempt}, {url}): {ex.Message}");
+                    if (attempt < 2)
+                        await Task.Delay(1200, ct).ConfigureAwait(false);
+                }
+            }
+        }
+        throw new IOException($"{label} indirilemedi: {lastErr?.Message}", lastErr);
+    }
+
+    private static async Task<byte[]> DownloadOrEmbeddedAsync(
+        string[] urls,
+        string embeddedResourceName,
+        string label,
+        Action<string> log,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await DownloadBytesWithRetryAsync(urls, label, log, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream(embeddedResourceName);
+            if (stream != null)
+            {
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms, ct).ConfigureAwait(false);
+                log($"  + {label} yerleşik yedekten yüklendi (ağ atlandı).");
+                return ms.ToArray();
+            }
+            throw;
+        }
     }
 
     private static string ExtractAppId(string configXml)

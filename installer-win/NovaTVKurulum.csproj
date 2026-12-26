@@ -9,7 +9,7 @@
     <AssemblyName>NovaTV-Kurulum</AssemblyName>
     <RootNamespace>NovaTVKurulum</RootNamespace>
     <ApplicationIcon>Resources\app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
     <Product>NovaTV Samsung TV Kurulum Sihirbazı</Product>
     <Company>NovaTV</Company>
     <Description>Samsung Tizen Smart TV için tek tıkla NovaTV (Cinema 4K) kurulum, denetim ve sertifika aracı</Description>
@@ -24,6 +24,9 @@
     <EmbeddedResource Include="Resources\vd_tizen_dev_author_ca.cer" />
     <EmbeddedResource Include="Resources\vd_tizen_dev_public2.crt" />
     <Resource Include="Resources\app.ico" />
+    <EmbeddedResource Include="..\tizen\config.xml" LogicalName="NovaTVKurulum.Tizen.config.xml" />
+    <EmbeddedResource Include="..\tizen\icon.png" LogicalName="NovaTVKurulum.Tizen.icon.png" />
+    <EmbeddedResource Include="..\tizen\ota-loader.html" LogicalName="NovaTVKurulum.Tizen.ota-loader.html" />
   </ItemGroup>
 
 </Project>

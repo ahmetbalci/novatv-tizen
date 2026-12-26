@@ -669,7 +669,7 @@ public partial class MainWindow : Window
 
             Log($"=== KURULUM BAŞARILI: {tv.ModelName} ({pkgResult.Commit}) ===");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             BannerWaitSamsung.Visibility = Visibility.Collapsed;
             SetLiveStep(activeIdx, "error", "İşlem kullanıcı tarafından iptal edildi");
@@ -709,6 +709,12 @@ public partial class MainWindow : Window
             return "Samsung hesap onayı tamamlanamadı.\n\n" +
                    "• Tarayıcıda Samsung hesabınızla giriş işlemini tamamladığınızdan emin olun.\n" +
                    "• Şirket interneti veya VPN kullanıyorsanız ev Wi-Fi'sine geçip 'Tekrar Dene'ye basın.\n\n" +
+                   $"Detay: {msg}";
+
+        if (step == 3 || ex is TaskCanceledException || ex is TimeoutException)
+            return "NovaTV uygulama dosyaları indirilirken bağlantı zaman aşımına uğradı.\n\n" +
+                   "• İnternet bağlantınızı (veya VPN/güvenlik duvarını) kontrol edip 'Tekrar Dene'ye basın.\n" +
+                   "• Sorun sürerse alttaki 'Teknik Günlük' bölümünü açıp hata detayını paylaşabilirsiniz.\n\n" +
                    $"Detay: {msg}";
 
         if (msg.Contains("118"))

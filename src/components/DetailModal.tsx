@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Heart, Play, RotateCcw, Sparkles, Star, X } from 'lucide-react';
+import { CheckCircle2, Heart, Play, RotateCcw, Sparkles, Star, Users, X } from 'lucide-react';
 import type {
   IptvAccount,
   PlayableItem,
@@ -15,6 +15,13 @@ import {
   fetchSeriesDetail,
   fetchVodDetail,
 } from '../services/xtreamApi';
+import {
+  fetchActorPortrait,
+  getActorInitials,
+  getCachedActorPortrait,
+  parseCastNames,
+  rememberMovieCast,
+} from '../services/actorService';
 import { setCachedPoster } from '../services/posterEnricher';
 import { SmartImage } from './SmartImage';
 
@@ -28,11 +35,61 @@ interface DetailModalProps {
   progressMap: Record<string, WatchProgress>;
   isFavorite: boolean;
   onToggleFavorite: () => void;
+  onSelectActor?: (actorName: string) => void;
   onSelectSimilarMovie?: (movie: VodMovie) => void;
   onSelectSimilarSeries?: (series: SeriesItem) => void;
   onPlay: (item: PlayableItem) => void;
   onClose: () => void;
 }
+
+const CastCard = React.memo<{ name: string; onSelect?: (name: string) => void }>(
+  ({ name, onSelect }) => {
+    const [photoUrl, setPhotoUrl] = useState<string>(() => getCachedActorPortrait(name));
+    const [imgFailed, setImgFailed] = useState(false);
+
+    useEffect(() => {
+      let cancelled = false;
+      setImgFailed(false);
+      const cached = getCachedActorPortrait(name);
+      if (cached) {
+        setPhotoUrl(cached);
+        return;
+      }
+      setPhotoUrl('');
+      void fetchActorPortrait(name).then((url) => {
+        if (!cancelled && url) setPhotoUrl(url);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [name]);
+
+    return (
+      <button
+        type="button"
+        data-focusable="true"
+        className="cast-card"
+        onClick={() => onSelect?.(name)}
+      >
+        <div className="cast-avatar">
+          {photoUrl && !imgFailed ? (
+            <img
+              src={photoUrl}
+              alt={name}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
+            getActorInitials(name)
+          )}
+        </div>
+        <span className="cast-name">{name}</span>
+      </button>
+    );
+  }
+);
 
 function formatMin(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -50,6 +107,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   progressMap,
   isFavorite,
   onToggleFavorite,
+  onSelectActor,
   onSelectSimilarMovie,
   onSelectSimilarSeries,
   onPlay,
@@ -108,6 +166,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         .then((full) => {
           if (!cancelled) {
             setMovieInfo(full);
+            if (full.cast) rememberMovieCast(movie.id, full.cast);
             if (full.streamIcon || full.backdrop) {
               setCachedPoster(account.id, 'movie', movie.id, full.streamIcon || full.backdrop || '');
             }
@@ -178,6 +237,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const rating = movieInfo?.rating || seriesDetail?.info.rating || series?.rating;
   const genre = movieInfo?.genre || seriesDetail?.info.genre || series?.genre;
   const cast = movieInfo?.cast || seriesDetail?.info.cast || series?.cast;
+  const castNames = useMemo(() => parseCastNames(cast, 14), [cast]);
   const director = movieInfo?.director || seriesDetail?.info.director || series?.director;
   const year =
     movieInfo?.year ||
@@ -370,10 +430,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {genre && <span className="badge">{genre}</span>}
             </div>
 
-            <h2 style={{ margin: '0 0 12px', fontSize: 34, fontWeight: 800 }}>{title}</h2>
+            <h2 style={{ margin: '0 0 12px', fontSize: 38, fontWeight: 800 }}>{title}</h2>
 
             {plot && (
-              <p style={{ margin: '0 0 20px', fontSize: 15, lineHeight: 1.55, color: '#d6dae6' }}>
+              <p style={{ margin: '0 0 22px', fontSize: 17, lineHeight: 1.55, color: '#d6dae6' }}>
                 {plot}
               </p>
             )}
@@ -445,32 +505,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {(director || cast) && (
+          {director && (
             <div
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                gap: 14,
-                marginBottom: 24,
-                padding: 16,
+                marginBottom: 22,
+                padding: '14px 18px',
                 borderRadius: 12,
                 background: 'rgba(255,255,255,0.03)',
                 border: '1px solid var(--border-subtle)',
-                fontSize: 13,
+                fontSize: 15,
               }}
             >
-              {director && (
-                <div>
-                  <span style={{ color: 'var(--text-muted)' }}>Yönetmen: </span>
-                  <span>{director}</span>
-                </div>
-              )}
-              {cast && (
-                <div>
-                  <span style={{ color: 'var(--text-muted)' }}>Oyuncular: </span>
-                  <span>{cast}</span>
-                </div>
-              )}
+              <span style={{ color: 'var(--text-muted)' }}>Yönetmen: </span>
+              <strong>{director}</strong>
             </div>
           )}
 
@@ -668,6 +715,37 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </div>
                     </div>
                   </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {/* Interactive Cast Footer Strip — click any actor to browse their IPTV movies & series! */}
+          {castNames.length > 0 && (
+            <div
+              style={{
+                marginTop: 28,
+                paddingTop: 22,
+                borderTop: '1px solid var(--border-subtle)',
+              }}
+            >
+              <h3
+                style={{
+                  margin: '0 0 12px',
+                  fontSize: 20,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                }}
+              >
+                <Users size={19} color="#ff2a3c" /> Oyuncular
+                <span style={{ fontSize: 14, fontWeight: 500, color: 'var(--text-secondary)' }}>
+                  (IPTV&apos;deki diğer filmlerini görmek için seç)
+                </span>
+              </h3>
+              <div className="cast-rail">
+                {castNames.map((actor) => (
+                  <CastCard key={actor} name={actor} onSelect={onSelectActor} />
                 ))}
               </div>
             </div>

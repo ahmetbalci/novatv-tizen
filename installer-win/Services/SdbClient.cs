@@ -13,7 +13,7 @@ public sealed class TvDeviceInfo
     public string ModelName { get; set; } = "";
     public string PlatformVersion { get; set; } = "";
     public string Duid { get; set; } = "";
-    public string SdkToolPath { get; set; } = "/home/owner/share/tmp/sdk_tools";
+    public string SdkToolPath { get; set; } = "";
     public string Banner { get; set; } = "";
     public bool UsedExternalSdb { get; set; }
     public Dictionary<string, string> Capabilities { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -127,10 +127,13 @@ public sealed class SdbClient
         if (!File.Exists(localWgtPath))
             throw new FileNotFoundException("İmzalı .wgt paketi bulunamadı.", localWgtPath);
 
-        string remoteDir = string.IsNullOrWhiteSpace(tv.SdkToolPath)
-            ? "/home/owner/share/tmp/sdk_tools"
+        string primaryDir = string.IsNullOrWhiteSpace(tv.SdkToolPath)
+            ? (IsLegacyTizen(tv.PlatformVersion) ? "/opt/usr/apps/tmp" : "/home/owner/share/tmp/sdk_tools")
             : tv.SdkToolPath.TrimEnd('/');
-        string remoteWgtPath = $"{remoteDir}/NovaTV.wgt";
+        string altDir = primaryDir.StartsWith("/opt/", StringComparison.OrdinalIgnoreCase)
+            ? "/home/owner/share/tmp/sdk_tools"
+            : "/opt/usr/apps/tmp";
+        string remoteWgtPath = $"{primaryDir}/NovaTV.wgt";
 
         if (tv.UsedExternalSdb)
         {
@@ -142,10 +145,22 @@ public sealed class SdbClient
         using var session = await OpenSessionAsync(tv.Ip, tv.Port, ct);
 
         log($"Paket TV'ye gönderiliyor → {remoteWgtPath}");
-        await session.PushFileAsync(localWgtPath, remoteWgtPath, p =>
+        try
         {
-            progress?.Report((int)(p * 0.65)); // 0..65% upload
-        }, ct);
+            await session.PushFileAsync(localWgtPath, remoteWgtPath, p =>
+            {
+                progress?.Report((int)(p * 0.65)); // 0..65% upload
+            }, ct);
+        }
+        catch (Exception pushErr) when (!ct.IsCancellationRequested)
+        {
+            remoteWgtPath = $"{altDir}/NovaTV.wgt";
+            log($"Birincil klasör kabul etmedi ({pushErr.Message}), alternatif yol deneniyor → {remoteWgtPath}");
+            await session.PushFileAsync(localWgtPath, remoteWgtPath, p =>
+            {
+                progress?.Report((int)(p * 0.65));
+            }, ct);
+        }
         log("Paket aktarımı tamamlandı. TV'de kurulum başlatılıyor...");
         progress?.Report(70);
 

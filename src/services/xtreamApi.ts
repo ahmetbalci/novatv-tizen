@@ -343,6 +343,12 @@ export async function loadCatalogForAccount(
               year,
               added: m.added !== undefined ? String(m.added) : undefined,
               addedTimestamp: parseTimestamp(m.added),
+              tmdbId:
+                (m as unknown as { tmdb?: string | number; tmdb_id?: string | number }).tmdb
+                  ? String((m as unknown as { tmdb?: string | number }).tmdb)
+                  : (m as unknown as { tmdb_id?: string | number }).tmdb_id
+                    ? String((m as unknown as { tmdb_id?: string | number }).tmdb_id)
+                    : undefined,
             };
           })
         : [];
@@ -378,6 +384,12 @@ export async function loadCatalogForAccount(
               genre: s.genre,
               lastModified: s.last_modified,
               addedTimestamp: parseTimestamp(s.last_modified) || parseTimestamp(rel),
+              tmdbId:
+                (s as unknown as { tmdb?: string | number; tmdb_id?: string | number }).tmdb
+                  ? String((s as unknown as { tmdb?: string | number }).tmdb)
+                  : (s as unknown as { tmdb_id?: string | number }).tmdb_id
+                    ? String((s as unknown as { tmdb_id?: string | number }).tmdb_id)
+                    : undefined,
             };
           })
         : [];

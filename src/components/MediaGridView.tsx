@@ -37,7 +37,7 @@ type SortKey =
 
 type QuickFilter = 'all' | 'recent' | 'high_rating' | 'uhd';
 
-const PAGE_SIZE = 30;
+const PAGE_SIZE = 25;
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: 'release_desc', label: 'Tarihe Göre (En Yeni)' },
@@ -517,7 +517,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
             type="button"
             data-focusable="true"
             className="sort-box"
-            style={{ cursor: 'pointer', color: '#ffffff', fontSize: 14, fontWeight: 600 }}
+            style={{ cursor: 'pointer', color: '#ffffff', fontSize: 16, fontWeight: 600 }}
             onClick={() => setSortModalOpen(true)}
           >
             <ArrowUpDown size={16} color="#ff2a3c" style={{ flexShrink: 0 }} />
