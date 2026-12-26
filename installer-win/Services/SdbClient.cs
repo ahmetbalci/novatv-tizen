@@ -17,6 +17,8 @@ public sealed class TvDeviceInfo
     public string Banner { get; set; } = "";
     public bool UsedExternalSdb { get; set; }
     public bool IsLegacyTizen => SdbClient.IsLegacyTizenVersion(PlatformVersion);
+    /// <summary>Tizen <= 4.0 TVs require device-profile.xml pushed before vd_appinstall (Permit to install).</summary>
+    public bool RequiresDeviceProfile => SdbClient.RequiresDeviceProfileVersion(PlatformVersion);
     public Dictionary<string, string> Capabilities { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -115,6 +117,83 @@ public sealed class SdbClient
 
             return await InspectTvViaExternalSdbAsync(sdbExe, tvIp, port, ct);
         }
+    }
+
+    /// <summary>
+    /// Pushes Samsung's device-profile.xml ("Permit to install applications") required by Tizen <= 4.0 TVs
+    /// (e.g. 2017 MU8000 / Tizen 3.0) before vd_appinstall will accept any signed .wgt package.
+    /// </summary>
+    public async Task PushDeviceProfileAsync(
+        TvDeviceInfo tv,
+        string localProfileXmlPath,
+        Action<string> log,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(localProfileXmlPath) || !File.Exists(localProfileXmlPath))
+            return;
+
+        // Match Apps2Samsung TizenPermitInstall rule: Tizen < 3.0 -> /home/developer; Tizen 3.0..4.0 -> sdk_toolpath
+        bool isUnder3 = Version.TryParse(tv.PlatformVersion, out var parsedVer) && parsedVer < new Version(3, 0);
+        string sdkDir = string.IsNullOrWhiteSpace(tv.SdkToolPath)
+            ? "/home/owner/share/tmp/sdk_tools"
+            : tv.SdkToolPath.TrimEnd('/');
+
+        var candidatePaths = new List<string>();
+        if (isUnder3)
+        {
+            candidatePaths.Add("/home/developer/device-profile.xml");
+            candidatePaths.Add($"{sdkDir}/device-profile.xml");
+        }
+        else
+        {
+            candidatePaths.Add($"{sdkDir}/device-profile.xml");
+            candidatePaths.Add("/home/developer/device-profile.xml");
+            if (!sdkDir.Equals("/opt/usr/apps/tmp", StringComparison.OrdinalIgnoreCase))
+                candidatePaths.Add("/opt/usr/apps/tmp/device-profile.xml");
+        }
+
+        if (tv.UsedExternalSdb)
+        {
+            var sdbExe = FindLocalSdbExe();
+            if (sdbExe == null) return;
+            string target = $"{tv.Ip}:{tv.Port}";
+            foreach (var remotePath in candidatePaths)
+            {
+                try
+                {
+                    log($"TV kurulum izni (device-profile.xml) gönderiliyor → {remotePath}");
+                    await RunProcessAsync(sdbExe, $"-s {target} push \"{localProfileXmlPath}\" \"{remotePath}\"", ct);
+                    log("TV kurulum izni (device-profile.xml) başarıyla aktarıldı.");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    log($"  ! {remotePath} kabul etmedi: {ex.Message}");
+                }
+            }
+            return;
+        }
+
+        Exception? lastErr = null;
+        foreach (var remotePath in candidatePaths)
+        {
+            try
+            {
+                using var session = await OpenSessionAsync(tv.Ip, tv.Port, ct);
+                log($"TV kurulum izni (device-profile.xml) gönderiliyor → {remotePath}");
+                await session.PushFileAsync(localProfileXmlPath, remotePath, null, ct);
+                log("TV kurulum izni (device-profile.xml) başarıyla aktarıldı.");
+                return;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                lastErr = ex;
+                log($"  ! {remotePath} kabul etmedi: {ex.Message}");
+            }
+        }
+
+        if (lastErr != null)
+            log($"Uyarı: device-profile.xml aktarılamadı ({lastErr.Message}), kurulum yine de deneniyor...");
     }
 
     public async Task InstallWgtAsync(
@@ -320,6 +399,16 @@ public sealed class SdbClient
     }
 
     public static bool IsLegacyTizenVersion(string platformVersion) => IsLegacyTizen(platformVersion);
+
+    public static bool RequiresDeviceProfileVersion(string platformVersion)
+    {
+        if (string.IsNullOrWhiteSpace(platformVersion)) return false;
+        if (Version.TryParse(platformVersion.Trim(), out var v))
+            return v <= new Version(4, 0);
+        if (double.TryParse(platformVersion.Split('.')[0], out var major))
+            return major <= 4;
+        return false;
+    }
 
     private static bool IsLegacyTizen(string platformVersion)
     {

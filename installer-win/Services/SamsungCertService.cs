@@ -29,6 +29,10 @@ public sealed class LoadedSamsungCerts : IDisposable
     public required X509Certificate2 DistributorCaCert { get; init; }
     public required List<string> AuthorizedDuids { get; init; }
     public string SamsungEmail { get; init; } = "";
+    public string? DeviceProfileXmlPath { get; init; }
+
+    public bool HasDeviceProfile =>
+        !string.IsNullOrWhiteSpace(DeviceProfileXmlPath) && File.Exists(DeviceProfileXmlPath);
 
     public bool AuthorizesDuid(string duid)
     {
@@ -57,12 +61,14 @@ public sealed class SamsungCertService
     private const string OAuthLoginUrl =
         "https://account.samsung.com/mobile/account/check.do?serviceID=v285zxnl3h&actionID=StartOAuth2&accessToken=Y&redirect_uri=http://localhost:4794/signin/callback";
     private const string AuthorApiUrl = "https://svdca.samsungqbe.com/apis/v3/authors";
+    private const string DistributorV1ApiUrl = "https://svdca.samsungqbe.com/apis/v1/distributors";
     private const string DistributorApiUrl = "https://svdca.samsungqbe.com/apis/v3/distributors";
     private const string DefaultP12Password = "novatv-samsung-2026";
 
     public string CertDirectory { get; }
     private string AuthorP12Path => Path.Combine(CertDirectory, "author.p12");
     private string DistributorP12Path => Path.Combine(CertDirectory, "distributor.p12");
+    private string DeviceProfilePath => Path.Combine(CertDirectory, "device-profile.xml");
     private string MetaPath => Path.Combine(CertDirectory, "cert-meta.json");
 
     private static readonly HttpClient Http = new()
@@ -124,10 +130,8 @@ public sealed class SamsungCertService
             var authorCa = LoadEmbeddedCert("vd_tizen_dev_author_ca.cer");
             var distCa = LoadEmbeddedCert("vd_tizen_dev_public2.crt");
 
+            // Trust ONLY the actual X.509 SAN DUIDs embedded in distributor.p12 (never blindly trust cert-meta.json)
             var duids = ExtractDuidsFromCert(distLeaf);
-            foreach (var d in meta.AuthorizedDuids)
-                if (!duids.Contains(d, StringComparer.OrdinalIgnoreCase))
-                    duids.Add(d);
 
             return new LoadedSamsungCerts
             {
@@ -136,7 +140,8 @@ public sealed class SamsungCertService
                 DistributorCert = distLeaf,
                 DistributorCaCert = distCa,
                 AuthorizedDuids = duids,
-                SamsungEmail = meta.SamsungEmail
+                SamsungEmail = meta.SamsungEmail,
+                DeviceProfileXmlPath = File.Exists(DeviceProfilePath) ? DeviceProfilePath : null
             };
         }
         catch
@@ -182,24 +187,32 @@ public sealed class SamsungCertService
     }
 
     /// <summary>
-    /// Ensures a valid Samsung Author + Distributor certificate exists that authorizes targetDuid.
-    /// Automatically merges all previously authorized TV DUIDs (up to 50) so one cert works for all TVs!
+    /// Ensures a valid Samsung Author + Distributor certificate (plus device-profile.xml for Tizen <= 4.0)
+    /// exists that authorizes targetDuid. Automatically merges all previously authorized TV DUIDs (up to 50).
     /// </summary>
     public async Task<LoadedSamsungCerts> EnsureCertForDuidAsync(
         string targetDuid,
         bool forceRecreate,
         Action<string> log,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool requireDeviceProfile = false)
     {
         targetDuid = targetDuid.Trim();
         if (string.IsNullOrWhiteSpace(targetDuid))
             throw new ArgumentException("Geçerli bir TV DUID kodu alınamadı.");
 
         var existing = TryLoadExistingCerts();
-        if (!forceRecreate && existing != null && existing.AuthorizesDuid(targetDuid))
+        bool hasNeededProfile = !requireDeviceProfile || (existing?.HasDeviceProfile == true);
+        if (!forceRecreate && existing != null && existing.AuthorizesDuid(targetDuid) && hasNeededProfile)
         {
             log($"Kayıtlı Samsung sertifikası bu TV'yi ({targetDuid}) zaten yetkilendiriyor — Samsung girişi atlandı!");
+            LogCertDiagnostics(existing, log);
             return existing;
+        }
+
+        if (!forceRecreate && existing != null && existing.AuthorizesDuid(targetDuid) && requireDeviceProfile && !existing.HasDeviceProfile)
+        {
+            log("Bu TV (Tizen ≤ 4.0) için 'device-profile.xml' izin dosyası gerekiyor — Samsung sunucusundan otomatik alınıyor...");
         }
 
         // Gather all DUIDs (existing + new) so we don't lose older TVs
@@ -241,6 +254,7 @@ public sealed class SamsungCertService
                 "author.csr",
                 authorCsrPem,
                 isDistributor: false,
+                expectPemCertificate: true,
                 ct);
 
             using var signedAuthorPub = X509Certificate2.CreateFromPem(authorCrtPem);
@@ -260,6 +274,40 @@ public sealed class SamsungCertService
         X509Certificate2 distCa = LoadEmbeddedCert("vd_tizen_dev_public2.crt");
         using var distRsa = RSA.Create(2048);
         var distCsrPem = CreateDistributorCsrPem(distRsa, oauth.Email, allDuids);
+
+        // Fetch device-profile.xml from SVDCA v1 (REQUIRED by Samsung Tizen <= 4.0 TVs such as 2017 MU8000!)
+        string? savedProfilePath = null;
+        try
+        {
+            log("TV izin profili (device-profile.xml) Samsung v1 sunucusundan alınıyor...");
+            var profileXml = await SubmitCsrToSamsungAsync(
+                DistributorV1ApiUrl,
+                oauth.AccessToken,
+                oauth.UserId,
+                "distributor.csr",
+                distCsrPem,
+                isDistributor: true,
+                expectPemCertificate: false,
+                ct);
+
+            if (!string.IsNullOrWhiteSpace(profileXml) && profileXml.Contains('<'))
+            {
+                await File.WriteAllTextAsync(DeviceProfilePath, profileXml, new UTF8Encoding(false), ct);
+                savedProfilePath = DeviceProfilePath;
+                log($"device-profile.xml hazır ({Encoding.UTF8.GetByteCount(profileXml)} bayt).");
+            }
+            else
+            {
+                log("Uyarı: Samsung v1 yanıtı XML içermedi, devam ediliyor.");
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            if (requireDeviceProfile)
+                throw new InvalidOperationException($"Tizen ≤ 4.0 için gerekli device-profile.xml alınamadı: {ex.Message}", ex);
+            log($"Uyarı: device-profile.xml alınamadı (yeni TV'lerde gerekli değil): {ex.Message}");
+        }
+
         var distCrtPem = await SubmitCsrToSamsungAsync(
             DistributorApiUrl,
             oauth.AccessToken,
@@ -267,6 +315,7 @@ public sealed class SamsungCertService
             "distributor.csr",
             distCsrPem,
             isDistributor: true,
+            expectPemCertificate: true,
             ct);
 
         using var signedDistPub = X509Certificate2.CreateFromPem(distCrtPem);
@@ -276,26 +325,37 @@ public sealed class SamsungCertService
         var distCol = new X509Certificate2Collection();
         distCol.Import(DistributorP12Path, pwd, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet);
         var distLeaf = distCol.First(c => c.HasPrivateKey);
+        var verifiedDuids = ExtractDuidsFromCert(distLeaf);
         log("Samsung Distributor sertifikası oluşturuldu ve kaydedildi.");
 
         SaveMeta(new CertStoreMeta
         {
             SamsungEmail = oauth.Email,
             UserId = oauth.UserId,
-            AuthorizedDuids = allDuids,
+            AuthorizedDuids = verifiedDuids.Count > 0 ? verifiedDuids : allDuids,
             UpdatedAtUtc = DateTime.UtcNow,
             Password = pwd
         });
 
-        return new LoadedSamsungCerts
+        var loaded = new LoadedSamsungCerts
         {
             AuthorCert = authorLeaf,
             AuthorCaCert = authorCa,
             DistributorCert = distLeaf,
             DistributorCaCert = distCa,
-            AuthorizedDuids = allDuids,
-            SamsungEmail = oauth.Email
+            AuthorizedDuids = verifiedDuids.Count > 0 ? verifiedDuids : allDuids,
+            SamsungEmail = oauth.Email,
+            DeviceProfileXmlPath = savedProfilePath ?? (File.Exists(DeviceProfilePath) ? DeviceProfilePath : null)
         };
+        LogCertDiagnostics(loaded, log);
+        return loaded;
+    }
+
+    private static void LogCertDiagnostics(LoadedSamsungCerts certs, Action<string> log)
+    {
+        var sanDuids = ExtractDuidsFromCert(certs.DistributorCert);
+        log($"  • Author: {certs.AuthorCert.Subject} | Geçerlilik: {certs.AuthorCert.NotBefore:yyyy-MM-dd}..{certs.AuthorCert.NotAfter:yyyy-MM-dd}");
+        log($"  • Distributor: {certs.DistributorCert.Subject} | SAN DUIDs: [{string.Join(", ", sanDuids)}] | device-profile.xml: {(certs.HasDeviceProfile ? "VAR" : "YOK")}");
     }
 
     private sealed record SamsungOAuthResult(string AccessToken, string UserId, string Email);
@@ -474,9 +534,10 @@ public sealed class SamsungCertService
         string csrFileName,
         string csrPem,
         bool isDistributor,
+        bool expectPemCertificate,
         CancellationToken ct)
     {
-        // Exact multipart/form-data format expected by Samsung SVDCA v3 (boundary="*****")
+        // Exact multipart/form-data format expected by Samsung SVDCA (boundary="*****")
         const string boundary = "*****";
         var sb = new StringBuilder();
 
@@ -494,7 +555,8 @@ public sealed class SamsungCertService
 
         if (isDistributor)
         {
-            AddField("privilege_level", "Public");
+            // Samsung SVDCA expects lowercase "public" / "partner"
+            AddField("privilege_level", "public");
             AddField("developer_type", "Individual");
         }
 
@@ -516,7 +578,7 @@ public sealed class SamsungCertService
                 $"Samsung Sertifika Sunucusu (SVDCA) hata döndürdü (HTTP {(int)resp.StatusCode}):\n{body}");
         }
 
-        if (!body.Contains("BEGIN CERTIFICATE", StringComparison.OrdinalIgnoreCase))
+        if (expectPemCertificate && !body.Contains("BEGIN CERTIFICATE", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("Samsung sunucusu geçerli PEM sertifika döndürmedi:\n" + body);
         }

@@ -614,14 +614,13 @@ public partial class MainWindow : Window
                 {
                     Dispatcher.Invoke(() => BannerWaitSamsung.Visibility = Visibility.Collapsed);
                 }
-            }, ct);
+            }, ct, requireDeviceProfile: tv.RequiresDeviceProfile);
             BannerWaitSamsung.Visibility = Visibility.Collapsed;
             SetLiveStep(2, "done", "Samsung güvenlik onayı hazır");
             ProgressInstall.Value = 45;
 
-            // 3 & 4. Download latest NovaTV from GitHub & sign .wgt (prefer SHA-256 on legacy Tizen <= 3.x)
+            // 3 & 4. Download latest NovaTV from GitHub & sign .wgt (SHA-512 default like TizenWgtSigner, auto-fallback to SHA-256 on 118)
             activeIdx = 3;
-            bool preferSha256 = tv.IsLegacyTizen;
             SetLiveStep(3, "active", "En güncel NovaTV indiriliyor...");
             var pkgResult = await _packager.DownloadAndSignWgtAsync(certs, optionalM3u, msg =>
             {
@@ -633,13 +632,19 @@ public partial class MainWindow : Window
                     SetLiveStep(4, "active", "Televizyonunuza özel kurulum paketi imzalanıyor...");
                     Dispatcher.Invoke(() => ProgressInstall.Value = 62);
                 }
-            }, ct, useSha256: preferSha256);
+            }, ct, useSha256: false);
             SetLiveStep(3, "done", $"En güncel NovaTV indirildi (Sürüm {pkgResult.Commit})");
             SetLiveStep(4, "done", "Televizyonunuza özel kurulum paketi hazırlandı");
             ProgressInstall.Value = 72;
 
-            // 5. Push & Install on TV (auto-retry with alternate SHA-256/SHA-512 & clean uninstall if Error 118)
+            // 5. Permit install (device-profile.xml for Tizen <= 4.0) + Push & Install on TV
             activeIdx = 5;
+            if (tv.RequiresDeviceProfile && certs.HasDeviceProfile)
+            {
+                SetLiveStep(5, "active", "TV kurulum izni (device-profile.xml) aktarılıyor...");
+                await _sdb.PushDeviceProfileAsync(tv, certs.DeviceProfileXmlPath!, Log, ct);
+            }
+
             SetLiveStep(5, "active", "NovaTV televizyona yükleniyor...");
             var installProgress = new Progress<int>(pct =>
             {
