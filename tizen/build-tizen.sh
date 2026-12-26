@@ -3,7 +3,7 @@
 # NovaTV Samsung Tizen TV Kurulum Betigi (macOS / Linux)
 # Node.js ve Xcode CLT kurulu OLMAYAN bir MacBook'ta bile calisir:
 # - Node.js + node_modules varsa yerelden derler,
-# - Yoksa en guncel OTA paketini dogrudan ahmetbalci.github.io/novatv-tizen'den indirir,
+# - Yoksa en guncel OTA paketini dogrudan ahmetbalci.github.io/novatv-download'dan indirir,
 # - Tizen Studio ile imzalayip (.wgt) TV'ye tek komutla yukler!
 #
 # Kullanim:
@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$PROJECT_ROOT/dist"
 TIZEN_OUT="$PROJECT_ROOT/dist-tizen"
-OTA_BASE="https://ahmetbalci.github.io/novatv-tizen"
+OTA_BASE="https://ahmetbalci.github.io/novatv-download"
 
 resolve_tool() {
   local name="$1"

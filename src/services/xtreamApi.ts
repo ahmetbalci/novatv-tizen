@@ -92,6 +92,26 @@ async function fetchJson<T>(url: string, useDevProxy: boolean, timeoutMs = 25000
   }
 }
 
+async function fetchJsonWithRetry<T>(
+  url: string,
+  useDevProxy: boolean,
+  timeoutMs = 45000,
+  attempts = 3
+): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fetchJson<T>(url, useDevProxy, timeoutMs);
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < attempts) {
+        await new Promise((r) => setTimeout(r, 900 * (i + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function fetchText(url: string, useDevProxy: boolean, timeoutMs = 45000): Promise<string> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = setTimeout(() => controller?.abort(), timeoutMs);
@@ -209,28 +229,37 @@ function parseRatingNum(rating?: string | number, rating5?: number): { str?: str
   return { str: undefined, num: 0 };
 }
 
+const RE_PAREN_YEAR_API = /[(\[]\s*(19\d\d|20\d\d)\s*[)\]]/g;
+const RE_ALL_YEAR_API = /\b(19\d\d|20\d\d)\b/g;
+const MAX_VALID_YEAR_API = new Date().getFullYear() + 1;
+
 function extractYearFromText(text?: string): string | undefined {
   if (!text) return undefined;
-  const maxValidYear = new Date().getFullYear() + 1;
+  let lastYear = 0;
+  let m: RegExpExecArray | null;
+
   // 1) Prefer explicit year in parentheses or brackets, e.g. "1917 (2019)" -> "2019"
-  const parenMatches = Array.from(text.matchAll(/[(\[]\s*(19\d\d|20\d\d)\s*[)\]]/g));
-  for (let i = parenMatches.length - 1; i >= 0; i--) {
-    const y = Number(parenMatches[i][1]);
-    if (y >= 1900 && y <= maxValidYear) return String(y);
+  RE_PAREN_YEAR_API.lastIndex = 0;
+  while ((m = RE_PAREN_YEAR_API.exec(text)) !== null) {
+    const y = Number(m[1]);
+    if (y >= 1900 && y <= MAX_VALID_YEAR_API) lastYear = y;
   }
+  if (lastYear > 0) return String(lastYear);
+
   // 2) ISO date at start e.g. "2026-05-14"
-  const isoMatch = text.match(/^(19\d\d|20\d\d)(?:[-/.]\d{1,2})?/);
+  const isoMatch = /^(19\d\d|20\d\d)(?:[-/.]\d{1,2})?/.exec(text);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
-    if (y >= 1900 && y <= maxValidYear) return String(y);
+    if (y >= 1900 && y <= MAX_VALID_YEAR_API) return String(y);
   }
+
   // 3) Fallback: last standalone valid year in text
-  const allMatches = Array.from(text.matchAll(/\b(19\d\d|20\d\d)\b/g));
-  for (let i = allMatches.length - 1; i >= 0; i--) {
-    const y = Number(allMatches[i][1]);
-    if (y >= 1900 && y <= maxValidYear) return String(y);
+  RE_ALL_YEAR_API.lastIndex = 0;
+  while ((m = RE_ALL_YEAR_API.exec(text)) !== null) {
+    const y = Number(m[1]);
+    if (y >= 1900 && y <= MAX_VALID_YEAR_API) lastYear = y;
   }
-  return undefined;
+  return lastYear > 0 ? String(lastYear) : undefined;
 }
 
 export async function loadCatalogForAccount(
@@ -272,21 +301,51 @@ export async function loadCatalogForAccount(
         timezone: authRaw?.server_info?.timezone,
       };
 
-      const [
-        liveCatsRaw,
-        liveRaw,
-        vodCatsRaw,
-        vodRaw,
-        seriesCatsRaw,
-        seriesRaw,
-      ] = await Promise.all([
-        fetchJson<RawXtreamCategory[]>(xtreamApiUrl(account, 'get_live_categories'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamLive[]>(xtreamApiUrl(account, 'get_live_streams'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamCategory[]>(xtreamApiUrl(account, 'get_vod_categories'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamVod[]>(xtreamApiUrl(account, 'get_vod_streams'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamCategory[]>(xtreamApiUrl(account, 'get_series_categories'), useDevProxy).catch(() => []),
-        fetchJson<RawXtreamSeries[]>(xtreamApiUrl(account, 'get_series'), useDevProxy).catch(() => []),
+      // Wave 1: Lightweight category lists (tiny payloads) with automatic retry
+      const [liveCatsRaw, vodCatsRaw, seriesCatsRaw] = await Promise.all([
+        fetchJsonWithRetry<RawXtreamCategory[]>(
+          xtreamApiUrl(account, 'get_live_categories'),
+          useDevProxy,
+          20000,
+          3
+        ).catch(() => []),
+        fetchJsonWithRetry<RawXtreamCategory[]>(
+          xtreamApiUrl(account, 'get_vod_categories'),
+          useDevProxy,
+          20000,
+          3
+        ).catch(() => []),
+        fetchJsonWithRetry<RawXtreamCategory[]>(
+          xtreamApiUrl(account, 'get_series_categories'),
+          useDevProxy,
+          20000,
+          3
+        ).catch(() => []),
       ]);
+
+      // Wave 2: Large stream lists loaded gently (max 2 concurrent) with 45s timeout + retry
+      // so strict IPTV rate-limiters / max_connections=1 servers never drop Live TV or Series to 0!
+      const [liveRaw, seriesRaw] = await Promise.all([
+        fetchJsonWithRetry<RawXtreamLive[]>(
+          xtreamApiUrl(account, 'get_live_streams'),
+          useDevProxy,
+          45000,
+          3
+        ).catch(() => []),
+        fetchJsonWithRetry<RawXtreamSeries[]>(
+          xtreamApiUrl(account, 'get_series'),
+          useDevProxy,
+          45000,
+          3
+        ).catch(() => []),
+      ]);
+
+      const vodRaw = await fetchJsonWithRetry<RawXtreamVod[]>(
+        xtreamApiUrl(account, 'get_vod_streams'),
+        useDevProxy,
+        55000,
+        3
+      ).catch(() => []);
 
       const liveCategories = mapCategories(liveCatsRaw);
       const vodCategories = mapCategories(vodCatsRaw);

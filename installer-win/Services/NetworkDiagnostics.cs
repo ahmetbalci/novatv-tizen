@@ -26,8 +26,7 @@ public sealed class PreflightReport
 
 public static class NetworkDiagnostics
 {
-    public const string OtaBaseUrl = "https://ahmetbalci.github.io/novatv-tizen";
-    public const string RawRepoBaseUrl = "https://raw.githubusercontent.com/ahmetbalci/novatv-tizen/main";
+    public const string OtaBaseUrl = "https://ahmetbalci.github.io/novatv-download";
     public const string SamsungCaBaseUrl = "https://svdca.samsungqbe.com";
 
     private static readonly HttpClient Http = new()

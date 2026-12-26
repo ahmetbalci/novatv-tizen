@@ -119,13 +119,12 @@ public sealed class WgtPackagerAndSigner
             await WriteFileBytesAsync(Path.Combine(pkgDir, cssRel.Replace('/', Path.DirectorySeparatorChar)), cssBytes, ct);
         }
 
-        // 2. Get Tizen shell files (GitHub Pages -> raw.githubusercontent -> embedded EXE fallback)
+        // 2. Get Tizen shell files (GitHub Pages -> embedded EXE fallback)
         log("Tizen yapılandırma dosyaları (config.xml, icon.png, ota-loader.html) hazırlanıyor...");
         var configBytes = await DownloadOrEmbeddedAsync(
             new[]
             {
-                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/config.xml",
-                $"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/config.xml"
+                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/config.xml"
             },
             "NovaTVKurulum.Tizen.config.xml",
             "config.xml",
@@ -137,8 +136,7 @@ public sealed class WgtPackagerAndSigner
         var iconBytes = await DownloadOrEmbeddedAsync(
             new[]
             {
-                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/icon.png",
-                $"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/icon.png"
+                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/icon.png"
             },
             "NovaTVKurulum.Tizen.icon.png",
             "icon.png",
@@ -149,8 +147,7 @@ public sealed class WgtPackagerAndSigner
         var loaderBytes = await DownloadOrEmbeddedAsync(
             new[]
             {
-                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/ota-loader.html",
-                $"{NetworkDiagnostics.RawRepoBaseUrl}/tizen/ota-loader.html"
+                $"{NetworkDiagnostics.OtaBaseUrl}/tizen/ota-loader.html"
             },
             "NovaTVKurulum.Tizen.ota-loader.html",
             "ota-loader.html",

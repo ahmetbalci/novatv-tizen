@@ -16,10 +16,11 @@ import {
   fetchVodDetail,
 } from '../services/xtreamApi';
 import {
-  fetchActorPortrait,
+  fetchCastBatch,
   getActorInitials,
   getCachedActorPortrait,
   parseCastNames,
+  prefetchActorProfile,
   rememberMovieCast,
 } from '../services/actorService';
 import { setCachedPoster } from '../services/posterEnricher';
@@ -42,54 +43,45 @@ interface DetailModalProps {
   onClose: () => void;
 }
 
-const CastCard = React.memo<{ name: string; onSelect?: (name: string) => void }>(
-  ({ name, onSelect }) => {
-    const [photoUrl, setPhotoUrl] = useState<string>(() => getCachedActorPortrait(name));
-    const [imgFailed, setImgFailed] = useState(false);
+const CastCard = React.memo<{
+  name: string;
+  photoUrl?: string;
+  onFocusActor?: (name: string) => void;
+  onSelect?: (name: string) => void;
+}>(({ name, photoUrl, onFocusActor, onSelect }) => {
+  const [imgFailed, setImgFailed] = useState(false);
 
-    useEffect(() => {
-      let cancelled = false;
-      setImgFailed(false);
-      const cached = getCachedActorPortrait(name);
-      if (cached) {
-        setPhotoUrl(cached);
-        return;
-      }
-      setPhotoUrl('');
-      void fetchActorPortrait(name).then((url) => {
-        if (!cancelled && url) setPhotoUrl(url);
-      });
-      return () => {
-        cancelled = true;
-      };
-    }, [name]);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoUrl]);
 
-    return (
-      <button
-        type="button"
-        data-focusable="true"
-        className="cast-card"
-        onClick={() => onSelect?.(name)}
-      >
-        <div className="cast-avatar">
-          {photoUrl && !imgFailed ? (
-            <img
-              src={photoUrl}
-              alt={name}
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-            />
-          ) : (
-            getActorInitials(name)
-          )}
-        </div>
-        <span className="cast-name">{name}</span>
-      </button>
-    );
-  }
-);
+  return (
+    <button
+      type="button"
+      data-focusable="true"
+      className="cast-card"
+      onFocus={() => onFocusActor?.(name)}
+      onMouseEnter={() => onFocusActor?.(name)}
+      onClick={() => onSelect?.(name)}
+    >
+      <div className="cast-avatar">
+        {photoUrl && !imgFailed ? (
+          <img
+            src={photoUrl}
+            alt={name}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          getActorInitials(name)
+        )}
+      </div>
+      <span className="cast-name">{name}</span>
+    </button>
+  );
+});
 
 function formatMin(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -238,6 +230,42 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const genre = movieInfo?.genre || seriesDetail?.info.genre || series?.genre;
   const cast = movieInfo?.cast || seriesDetail?.info.cast || series?.cast;
   const castNames = useMemo(() => parseCastNames(cast, 14), [cast]);
+  const [castPhotos, setCastPhotos] = useState<Record<string, string>>({});
+  const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Fetch ALL cast portraits + QIDs in ONE single ~0.4s batch request!
+  useEffect(() => {
+    if (castNames.length === 0) {
+      setCastPhotos({});
+      return;
+    }
+    let cancelled = false;
+    const initial: Record<string, string> = {};
+    for (const n of castNames) {
+      const c = getCachedActorPortrait(n);
+      if (c) initial[n] = c;
+    }
+    setCastPhotos(initial);
+
+    void fetchCastBatch(castNames).then((resolved) => {
+      if (!cancelled) setCastPhotos((prev) => ({ ...prev, ...resolved }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [castNames]);
+
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    };
+  }, []);
+
+  const handleFocusActor = (name: string) => {
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => prefetchActorProfile(name), 180);
+  };
+
   const director = movieInfo?.director || seriesDetail?.info.director || series?.director;
   const year =
     movieInfo?.year ||
@@ -745,7 +773,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               </h3>
               <div className="cast-rail">
                 {castNames.map((actor) => (
-                  <CastCard key={actor} name={actor} onSelect={onSelectActor} />
+                  <CastCard
+                    key={actor}
+                    name={actor}
+                    photoUrl={castPhotos[actor]}
+                    onFocusActor={handleFocusActor}
+                    onSelect={onSelectActor}
+                  />
                 ))}
               </div>
             </div>

@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NovaTV — Cinema 4K | Kurulum ve İndirme Merkezi</title>
+    <link rel="icon" type="image/png" href="./tizen/icon.png" />
+    <style>
+      :root {
+        --bg: #07080c;
+        --surface: #11131b;
+        --surface-2: #171a25;
+        --border: rgba(255, 255, 255, 0.08);
+        --text: #f5f7fb;
+        --muted: #98a2b3;
+        --accent: #e50914;
+        --accent-hover: #ff1f2c;
+        --accent-glow: rgba(229, 9, 20, 0.32);
+        --success: #22c55e;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background:
+          radial-gradient(900px 520px at 50% -10%, rgba(229, 9, 20, 0.16), transparent 65%),
+          radial-gradient(640px 420px at 85% 20%, rgba(99, 102, 241, 0.08), transparent 60%),
+          var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .wrap {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 48px 20px 64px;
+      }
+
+      .hero {
+        text-align: center;
+        padding: 36px 28px 34px;
+        background: linear-gradient(180deg, rgba(23, 26, 37, 0.85), rgba(14, 16, 23, 0.92));
+        border: 1px solid var(--border);
+        border-radius: 24px;
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+      }
+
+      .logo {
+        width: 108px;
+        height: 108px;
+        border-radius: 26px;
+        box-shadow: 0 14px 40px var(--accent-glow), 0 0 0 1px rgba(255, 255, 255, 0.12);
+        margin-bottom: 18px;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        font-size: 13px;
+        font-weight: 600;
+        color: #d8dee9;
+        margin-bottom: 14px;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--success);
+        box-shadow: 0 0 10px rgba(34, 197, 94, 0.8);
+      }
+
+      h1 {
+        margin: 0 0 10px;
+        font-size: clamp(30px, 5vw, 44px);
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+
+      .subtitle {
+        margin: 0 auto 28px;
+        max-width: 580px;
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1.55;
+      }
+
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 14px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 15px 26px;
+        border-radius: 14px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 16px;
+        transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        transform: translateY(-2px);
+      }
+
+      .btn-primary {
+        background: linear-gradient(135deg, #e50914, #c40610);
+        color: #ffffff;
+        box-shadow: 0 10px 28px var(--accent-glow);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+
+      .btn-primary:hover {
+        background: linear-gradient(135deg, #ff1f2c, #d90813);
+        box-shadow: 0 14px 36px rgba(229, 9, 20, 0.48);
+      }
+
+      .btn-secondary {
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+
+      .btn-secondary:hover {
+        background: rgba(255, 255, 255, 0.11);
+        border-color: rgba(255, 255, 255, 0.25);
+      }
+
+      .meta-line {
+        margin-top: 18px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 16px;
+        margin-top: 24px;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 22px 20px;
+      }
+
+      .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 10px;
+        background: rgba(229, 9, 20, 0.16);
+        color: #ff4d57;
+        font-weight: 800;
+        font-size: 14px;
+        margin-bottom: 12px;
+      }
+
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        font-weight: 700;
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+
+      .notice {
+        margin-top: 20px;
+        padding: 16px 20px;
+        border-radius: 14px;
+        background: rgba(245, 197, 24, 0.07);
+        border: 1px solid rgba(245, 197, 24, 0.22);
+        color: #e6d6a3;
+        font-size: 13.5px;
+        line-height: 1.55;
+      }
+
+      .notice strong {
+        color: #fde68a;
+      }
+
+      footer {
+        margin-top: 32px;
+        text-align: center;
+        color: #6b7280;
+        font-size: 12.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <section class="hero">
+        <img class="logo" src="./tizen/icon.png" alt="NovaTV" />
+        <div>
+          <span class="pill" id="version-pill">
+            <span class="dot"></span>
+            <span id="version-text">Samsung Smart TV • Otomatik Güncelleme Destekli</span>
+          </span>
+        </div>
+        <h1>NovaTV — Cinema 4K</h1>
+        <p class="subtitle">
+          Samsung Tizen Smart TV&apos;niz için tek tıkla kurulum aracı ve Android telefon kumandası.
+          Ek program veya teknik bilgi gerektirmez.
+        </p>
+
+        <div class="cta-row">
+          <a class="btn btn-primary" href="./NovaTV-Kurulum.exe" download="NovaTV-Kurulum.exe">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            Windows TV Kurulumunu İndir (.exe)
+          </a>
+
+          <a class="btn btn-secondary" href="./NovaTV-Kumanda.apk" download="NovaTV-Kumanda.apk">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+              <line x1="12" y1="18" x2="12.01" y2="18" />
+            </svg>
+            Android Kumanda İndir (.apk)
+          </a>
+        </div>
+
+        <div class="meta-line" id="build-meta">
+          Windows 10 / 11 (64-bit) &bull; Samsung Tizen Smart TV (2017–2026)
+        </div>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <div class="step-num">1</div>
+          <h2>TV&apos;de Geliştirici Modunu Aç</h2>
+          <p>
+            Samsung TV&apos;de <strong>Apps</strong> menüsüne girip kumandadan <strong>12345</strong>
+            tuşlayın. Geliştirici Modunu açıp bilgisayarınızın IP adresini yazın ve TV&apos;yi yeniden başlatın.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="step-num">2</div>
+          <h2>Kurulum Aracını Çalıştır</h2>
+          <p>
+            İndirdiğiniz <strong>NovaTV-Kurulum.exe</strong> dosyasını açın. Program TV&apos;nizi
+            otomatik bulur, Samsung sertifikanızı hazırlar ve uygulamayı tek tıkla televizyona yükler.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="step-num">3</div>
+          <h2>Otomatik Güncelleme</h2>
+          <p>
+            Kurulumu bir kez yaptıktan sonra yeni özellikler ve iyileştirmeler televizyonunuza
+            otomatik olarak gelir. Tekrar bilgisayardan yükleme yapmanıza gerek kalmaz.
+          </p>
+        </article>
+      </section>
+
+      <div class="notice">
+        <strong>Windows SmartScreen uyarısı görürseniz:</strong>
+        İndirme sonrası <em>&ldquo;Windows kişisel bilgisayarınızı korudu&rdquo;</em> penceresi çıkarsa
+        <strong>Ek bilgi</strong> bağlantısına tıklayıp <strong>Yine de çalıştır</strong> seçeneğiyle devam edebilirsiniz.
+      </div>
+
+      <footer>
+        NovaTV &mdash; Cinema 4K Smart TV &bull; Tüm hakları saklıdır.
+      </footer>
+    </main>
+
+    <script>
+      (function () {
+        fetch('./ota-manifest.json?t=' + Date.now(), { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (m) {
+            if (!m || !m.version) return;
+            var vEl = document.getElementById('version-text');
+            if (vEl) {
+              vEl.textContent = 'Güncel Sürüm v' + m.version + ' • Otomatik OTA Aktif';
+            }
+            if (m.builtAt) {
+              var d = new Date(m.builtAt);
+              if (!isNaN(d.getTime())) {
+                var meta = document.getElementById('build-meta');
+                if (meta) {
+                  meta.textContent =
+                    'Son güncelleme: ' +
+                    d.toLocaleDateString('tr-TR', { day: '2-digit', month: 'long', year: 'numeric' }) +
+                    ' • Windows 10/11 (64-bit) & Samsung Tizen TV';
+                }
+              }
+            }
+          })
+          .catch(function () {});
+      })();
+    </script>
+  </body>
+</html>

@@ -1,4 +1,4 @@
-export const OTA_BASE_URL = 'https://ahmetbalci.github.io/novatv-tizen';
+export const OTA_BASE_URL = 'https://ahmetbalci.github.io/novatv-download';
 export const OTA_MANIFEST_URL = `${OTA_BASE_URL}/ota-manifest.json`;
 
 export interface OtaManifest {

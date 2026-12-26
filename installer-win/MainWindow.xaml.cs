@@ -9,7 +9,7 @@ namespace NovaTVKurulum;
 
 public partial class MainWindow : Window
 {
-    private const string ApkDownloadUrl = "https://ahmetbalci.github.io/novatv-tizen/NovaTV-Kumanda.apk";
+    private const string ApkDownloadUrl = "https://ahmetbalci.github.io/novatv-download/NovaTV-Kumanda.apk";
 
     private readonly SdbClient _sdb = new();
     private readonly SamsungCertService _certService = new();
