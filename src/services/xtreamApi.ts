@@ -1,3 +1,4 @@
+import { readTrailer, type TrailerFields } from './trailer';
 import type {
   CatalogBundle,
   Category,
@@ -37,7 +38,7 @@ interface RawXtreamLive {
   category_id?: string | number;
 }
 
-interface RawXtreamVod {
+interface RawXtreamVod extends TrailerFields {
   stream_id?: string | number;
   name?: string;
   stream_icon?: string;
@@ -56,7 +57,7 @@ interface RawXtreamVod {
   container_extension?: string;
 }
 
-interface RawXtreamSeries {
+interface RawXtreamSeries extends TrailerFields {
   series_id?: string | number;
   name?: string;
   cover?: string;
@@ -386,6 +387,7 @@ export async function loadCatalogForAccount(
             return {
               id: String(m.stream_id ?? idx + 1),
               name,
+              trailer: readTrailer(m),
               streamIcon:
                 normalizeImageUrl(
                   m.stream_icon || m.movie_image || m.cover || m.poster,
@@ -424,6 +426,7 @@ export async function loadCatalogForAccount(
             return {
               id: String(s.series_id ?? idx + 1),
               name,
+              trailer: readTrailer(s),
               cover:
                 normalizeImageUrl(
                   s.cover || s.cover_big || s.stream_icon || s.poster,
@@ -538,7 +541,7 @@ async function requestVodDetail(
   if (account.type !== 'xtream' || !account.serverUrl) return movie;
   try {
     const data = await fetchJson<{
-      info?: {
+      info?: TrailerFields & {
         movie_image?: string;
         cover_big?: string;
         poster?: string;
@@ -553,7 +556,7 @@ async function requestVodDetail(
         releasedate?: string;
         rating?: string | number;
       };
-      movie_data?: {
+      movie_data?: TrailerFields & {
         container_extension?: string;
       };
     }>(xtreamApiUrl(account, 'get_vod_info', { vod_id: movie.id }), useDevProxy, 12000);
@@ -561,6 +564,7 @@ async function requestVodDetail(
     const info = data?.info;
     return {
       ...movie,
+      trailer: readTrailer(info, readTrailer(data?.movie_data, movie.trailer)),
       streamIcon:
         normalizeImageUrl(
           info?.movie_image || info?.cover_big || info?.poster,
@@ -617,6 +621,7 @@ async function requestSeriesDetail(
 
   const mergedInfo: SeriesItem = {
     ...series,
+    trailer: readTrailer(data?.info, series.trailer),
     cover: normalizeImageUrl(data?.info?.cover, account.serverUrl, 'poster') || series.cover,
     backdrop: extractBackdrop(data?.info?.backdrop_path, account.serverUrl) || series.backdrop,
     plot: data?.info?.plot || series.plot,

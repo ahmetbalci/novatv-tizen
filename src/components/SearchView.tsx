@@ -1,5 +1,5 @@
 import { searchCatalog, SEARCH_DELAY, type Matches } from '../services/catalogSearch';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Clapperboard, Film, Search, Tv } from 'lucide-react';
 import type { CatalogBundle, LiveChannel, SeriesItem, VodMovie } from '../types/iptv';
 import { isTizenRuntime } from '../services/urlParser';
@@ -25,6 +25,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
 }) => {
   const [query, setQuery] = useState(initialQuery);
   const tizen = isTizenRuntime();
+  const preview = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (preview.current) preview.current.scrollLeft = preview.current.scrollWidth;
+  }, [query]);
 
   useEffect(() => {
     if (initialQuery) setQuery(initialQuery);
@@ -63,18 +67,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
         <div className="search-kb-col">
           {tizen ? (
             <div
-              className="search-input"
-              style={{
-                width: '100%',
-                height: 52,
-                fontSize: 18,
-                display: 'flex',
-                alignItems: 'center',
-                color: query ? '#ffffff' : 'var(--text-muted)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
+              ref={preview}
+              className={query ? 'search-input' : 'search-input empty'}
             >
               {query || 'Kanal, film veya dizi ara...'}
             </div>
@@ -83,17 +77,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
               type="text"
               data-focusable="true"
               className="search-input"
-              style={{ width: '100%', height: 52, fontSize: 18 }}
               placeholder="Kanal, film veya dizi ara..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           )}
-          <TvKeyboard value={query} onChange={setQuery} compact />
-          <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>
-            TV kumandasıyla sol klavyeyi kullanabilir, PC klavyesinden yazabilir veya Telefon
-            Kumandası ile arayabilirsin.
-          </div>
+          <TvKeyboard value={query} onChange={setQuery} />
+          <div className="search-kb-hint">Sonuçlara geçmek için satırın sonunda sağa bas.</div>
         </div>
 
         <div className="search-results-col" aria-busy={pending}
@@ -123,11 +113,11 @@ const SearchResults = React.memo(({
   return (
     <>
       {query.trim().length < 2 ? (
-        <div className="card-box" style={{ color: 'var(--text-secondary)', fontSize: 16 }}>
-          Aramaya başlamak için en az 2 harf yaz (ör: TRT, beIN, Uzak Şehir, Matrix...).
+        <div className="card-box" style={{ color: 'var(--text-secondary)', fontSize: 22 }}>
+          Film, dizi veya kanal bulmak için en az iki harf yaz.
         </div>
       ) : total === 0 ? (
-        <div className="card-box" style={{ color: 'var(--text-secondary)', fontSize: 16 }}>
+        <div className="card-box" style={{ color: 'var(--text-secondary)', fontSize: 22 }}>
           &ldquo;{query}&rdquo; için sonuç bulunamadı.
         </div>
       ) : (

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { SEARCH_DELAY } from '../services/catalogSearch';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Delete, Search, Space, Trash2, X } from 'lucide-react';
@@ -8,7 +9,6 @@ interface TvKeyboardProps {
   onChange: (next: string) => void;
   onSubmit?: () => void;
   urlMode?: boolean;
-  compact?: boolean;
 }
 
 const ROWS_TR = [
@@ -19,6 +19,13 @@ const ROWS_TR = [
 ];
 
 const ROWS_SYMBOLS = [
+  ROWS_TR[0],
+  ['.', ',', ':', ';', '!', '?', "'", '"', '-', '_'],
+  ['(', ')', '[', ']', '+', '&', '/', '@', '#', '%'],
+  ['*', '=', '$', '₺', '€', '£', '<', '>', '|', '~'],
+];
+
+const ROWS_URL = [
   ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
   [':', '/', '.', '?', '=', '&', '_', '-', '@', '#'],
   ['http://', 'https://', '.com', '.xyz', ':8080', '.php'],
@@ -30,13 +37,12 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
   onChange,
   onSubmit,
   urlMode = false,
-  compact = false,
 }) => {
   const [symbols, setSymbols] = useState(false);
   // Auto-capitalize first letter when input is empty (unless URL mode), then switch to lowercase automatically
   const [uppercase, setUppercase] = useState(!urlMode && value.length === 0);
 
-  const activeRows = symbols ? ROWS_SYMBOLS : ROWS_TR;
+  const activeRows = symbols ? (urlMode ? ROWS_URL : ROWS_SYMBOLS) : ROWS_TR;
 
   const appendKey = (k: string) => {
     const isLetter = !symbols && /[A-ZÇĞİÖŞÜ]/.test(k);
@@ -62,7 +68,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
   };
 
   return (
-    <div className={`tv-kb ${compact ? 'tv-kb-compact' : ''}`}>
+    <div className="tv-kb">
       {activeRows.map((row, rIdx) => (
         <div key={rIdx} className="tv-kb-row">
           {row.map((k) => {
@@ -98,7 +104,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
           className={`tv-kb-key tv-kb-action ${symbols ? 'active' : ''}`}
           onClick={() => setSymbols((s) => !s)}
         >
-          {symbols ? 'Harfler' : 'Sembol / URL'}
+          {symbols ? 'Harfler' : urlMode ? 'URL / #+' : 'Sembol'}
         </button>
         <button
           type="button"
@@ -106,7 +112,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
           className="tv-kb-key tv-kb-space"
           onClick={() => onChange(`${value} `)}
         >
-          <Space size={15} /> Boşluk
+          <Space size={22} /> Boşluk
         </button>
         <button
           type="button"
@@ -115,7 +121,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
           onClick={backspace}
           title="Sil"
         >
-          <Delete size={15} /> Sil
+          <Delete size={22} /> Sil
         </button>
         <button
           type="button"
@@ -124,7 +130,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
           onClick={clearAll}
           title="Temizle"
         >
-          <Trash2 size={15} /> Temizle
+          <Trash2 size={22} /> Temizle
         </button>
         {onSubmit && (
           <button
@@ -133,7 +139,7 @@ export const TvKeyboard: React.FC<TvKeyboardProps> = ({
             className="tv-kb-key tv-kb-done"
             onClick={onSubmit}
           >
-            <Check size={15} /> Tamam
+            <Check size={22} /> Tamam
           </button>
         )}
       </div>
@@ -151,7 +157,7 @@ interface TvDockedKeyboardProps {
 }
 
 /**
- * Non-blocking compact mini-keyboard docked cleanly at the bottom edge of the screen.
+ * Render at the viewport level, even inside a transformed or scrolling drawer.
  * Catalog fields keep their draft here so typing does not rebuild the list.
  */
 export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
@@ -163,6 +169,10 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
   onClose,
 }) => {
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const preview = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (preview.current) preview.current.scrollLeft = preview.current.scrollWidth;
+  }, [value]);
 
   // Preserve & restore input focus when docked keyboard opens/closes
   useEffect(() => {
@@ -194,15 +204,16 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
-  return (
-    <div ref={dockRef} className="tv-kb-dock" data-focus-scope="keyboard" role="region" aria-label={label}>
+  return createPortal(
+    <div onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
+      ref={dockRef} className="tv-kb-dock" data-focus-scope="keyboard" role="region" aria-label={label}>
       <div className="tv-kb-dock-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-          <Search size={16} color="#ff2a3c" style={{ flexShrink: 0 }} />
-          <span style={{ fontSize: 13, color: 'var(--text-secondary)', flexShrink: 0 }}>
-            {label}:
+          <Search size={26} color="#ff2a3c" style={{ flexShrink: 0 }} />
+          <span className="tv-kb-label">
+            {label}
           </span>
-          <span className="tv-kb-dock-preview">
+          <span ref={preview} className="tv-kb-dock-preview">
             {value || placeholder || 'Yazmak için harf seç...'}
           </span>
         </div>
@@ -212,7 +223,7 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
           className="btn btn-ghost btn-sm"
           onClick={onClose}
         >
-          <X size={15} /> Gizle
+          <X size={22} /> Gizle
         </button>
       </div>
 
@@ -221,9 +232,9 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
         onChange={onChange}
         onSubmit={onClose}
         urlMode={urlMode}
-        compact
       />
-    </div>
+    </div>,
+    document.body
   );
 };
 
@@ -237,7 +248,7 @@ interface TvSearchInputProps {
 }
 
 /**
- * Drop-in search/text input that opens the non-blocking bottom mini TV keyboard
+ * Drop-in search/text input that opens the bottom TV keyboard
  * automatically when clicked or activated with TV remote OK — while still letting
  * PC users type directly with their physical keyboard!
  */
@@ -293,7 +304,7 @@ export const TvSearchInput: React.FC<TvSearchInputProps> = ({
 
       {open && (
         <TvDockedKeyboard
-          label={placeholder.replace(/\.\.\.$/, '')}
+          label={className === 'search-input' || placeholder.includes('ara...') ? 'Arama' : 'Metin girişi'}
           value={value}
           placeholder={placeholder}
           urlMode={urlMode}

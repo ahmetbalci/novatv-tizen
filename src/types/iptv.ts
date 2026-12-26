@@ -1,3 +1,4 @@
+import type { Trailer } from '../services/trailer';
 export type AccountType = 'xtream' | 'm3u' | 'demo';
 
 export interface IptvAccount {
@@ -61,6 +62,7 @@ export interface VodMovie {
   added?: string;
   addedTimestamp?: number;
   tmdbId?: string;
+  trailer?: Trailer;
   streamUrl?: string;
 }
 
@@ -82,6 +84,7 @@ export interface SeriesItem {
   lastModified?: string;
   addedTimestamp?: number;
   tmdbId?: string;
+  trailer?: Trailer;
 }
 
 export interface SeriesEpisode {

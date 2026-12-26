@@ -26,6 +26,7 @@ import {
   rememberMovieCast,
 } from '../services/actorService';
 import { setCachedPoster } from '../services/posterEnricher';
+import { TrailerButton } from './TrailerButton';
 import { SmartImage } from './SmartImage';
 
 interface DetailModalProps {
@@ -536,6 +537,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   {smartSeriesTarget.label}
                 </button>
               )}
+
+              <TrailerButton
+                key={movie ? 'film-' + movie.id : 'series-' + series?.id}
+                title={title}
+                year={year || series?.year}
+                series={!!series}
+                trailer={movieInfo?.trailer || seriesDetail?.info.trailer || series?.trailer}
+              />
 
               <button
                 type="button"

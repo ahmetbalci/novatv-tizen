@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import QRCode from 'qrcode';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { QrSvg } from './QrSvg';
 import { Download, QrCode, Smartphone, X } from 'lucide-react';
 import { remoteClient, type RemoteStatus } from '../remote/remoteClient';
 import { OTA_BASE_URL } from '../services/otaUpdater';
@@ -13,38 +13,6 @@ const STATUS_TEXT: Record<RemoteStatus, string> = {
   searching: 'Telefon aranıyor...',
   unpaired: 'Telefon bulundu, kod bekleniyor',
   paired: 'Telefon bağlı',
-};
-
-const QrSvg: React.FC<{ value: string; size?: number }> = ({ value, size = 260 }) => {
-  const { modulesCount, pathData } = useMemo(() => {
-    const qr = QRCode.create(value, { errorCorrectionLevel: 'M' });
-    const count = qr.modules.size;
-    const data = qr.modules.data;
-    const parts: string[] = [];
-    for (let r = 0; r < count; r++) {
-      for (let c = 0; c < count; c++) {
-        if (data[r * count + c]) {
-          parts.push(`M${c},${r}h1v1h-1z`);
-        }
-      }
-    }
-    return { modulesCount: count, pathData: parts.join('') };
-  }, [value]);
-
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox={`-3 -3 ${modulesCount + 6} ${modulesCount + 6}`}
-      shapeRendering="crispEdges"
-      role="img"
-      aria-label="NovaTV Kumanda APK QR Kodu"
-      style={{ display: 'block', background: '#ffffff', borderRadius: 16 }}
-    >
-      <rect x={-3} y={-3} width={modulesCount + 6} height={modulesCount + 6} fill="#ffffff" />
-      <path d={pathData} fill="#090a10" />
-    </svg>
-  );
 };
 
 const ApkQrModal: React.FC<{ pairingCode?: string; onClose: () => void }> = ({
@@ -123,7 +91,7 @@ const ApkQrModal: React.FC<{ pairingCode?: string; onClose: () => void }> = ({
               flexShrink: 0,
             }}
           >
-            <QrSvg value={APK_DOWNLOAD_URL} size={260} />
+            <QrSvg label="NovaTV Kumanda APK QR Kodu" value={APK_DOWNLOAD_URL} size={260} />
           </div>
 
           <div style={{ flex: 1, minWidth: 260, display: 'flex', flexDirection: 'column', gap: 14 }}>

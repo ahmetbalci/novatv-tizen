@@ -141,3 +141,47 @@ test('background sort yields and agrees with a stable sort including partial blo
     assert.ok(items.every((value, i) => value === i));
   }
 });
+
+const { readTrailer, trailerSearch, trailerLink } = await vite.ssrLoadModule('/src/services/trailer.ts');
+
+test('only YouTube IDs survive playlist parsing, Turkish metadata takes precedence', () => {
+  const id = 'AbCdef_0-12';
+  for (const raw of [id, 'https://youtu.be/' + id + '?t=10', 'https://m.youtube.com/watch?v=' + id,
+    'https://www.youtube-nocookie.com/embed/' + id, 'youtube.com/shorts/' + id]) {
+    assert.deepEqual(readTrailer({ youtube_trailer: raw }), { id, turkish: false });
+  }
+  for (const raw of ['not an id', 'javascript:void(0)', 'https://youtube.com.example.org/watch?v=' + id,
+    'https://example.org/watch?v=' + id, 'https://youtube.com/watch?v=short', 42]) {
+    assert.equal(readTrailer({ youtube_trailer: raw }), undefined);
+  }
+  const localized = readTrailer({ youtube_trailer: id, trailer_language: 'tr-TR' });
+  assert.equal(localized.turkish, true);
+  assert.equal(readTrailer({ youtube_trailer: '12345678901' }, localized), localized);
+});
+
+test('YouTube search uses Turkish film or series, cleans tags and avoids duplicate years', () => {
+  const movie = new URL(trailerSearch('TR | Örnek & Işık (2024) [4K] Türkçe Dublaj', '2024', false));
+  assert.equal(movie.hostname, 'www.youtube.com');
+  assert.equal(movie.searchParams.get('search_query'), 'Örnek & Işık (2024) film Türkçe resmi fragman');
+  assert.equal(movie.searchParams.get('hl'), 'tr');
+  assert.equal(movie.searchParams.get('gl'), 'TR');
+  const series = new URL(trailerSearch('Örnek', '2023', true));
+  assert.equal(series.searchParams.get('search_query'), 'Örnek 2023 dizi Türkçe resmi fragman');
+});
+
+test('unavailable or foreign trailers fall back to Turkish search', async t => {
+  const search = trailerSearch('Örnek', '2024', false);
+  const video = readTrailer({ youtube_trailer: 'AbCdef_0-12' });
+  const signal = new AbortController().signal;
+  const watch = 'https://www.youtube.com/watch?v=AbCdef_0-12&hl=tr&gl=TR';
+  const mock = t.mock.method(globalThis, 'fetch', async () => { throw Error('offline'); });
+  assert.equal(await trailerLink(undefined, search, signal), search);
+  assert.equal(await trailerLink({ ...video, turkish: true }, search), watch);
+  assert.equal(mock.mock.callCount(), 0);
+  assert.equal(await trailerLink(video, search, signal), search);
+  for (const [title, expected] of [['Official Trailer', search], ['İngilizce Fragman', search],
+    ['Orijinal Fragman', search], ['Türkçe Altyazılı Fragman', watch], ['Resmi Fragman', watch]]) {
+    mock.mock.mockImplementation(async () => ({ ok: true, json: async () => ({ title }) }));
+    assert.equal(await trailerLink(video, search, signal), expected);
+  }
+});
