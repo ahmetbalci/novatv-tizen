@@ -16,6 +16,7 @@ public sealed class TvDeviceInfo
     public string SdkToolPath { get; set; } = "";
     public string Banner { get; set; } = "";
     public bool UsedExternalSdb { get; set; }
+    public bool IsLegacyTizen => SdbClient.IsLegacyTizenVersion(PlatformVersion);
     public Dictionary<string, string> Capabilities { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -193,6 +194,29 @@ public sealed class SdbClient
         progress?.Report(100);
     }
 
+    public async Task UninstallAppAsync(TvDeviceInfo tv, string appId, Action<string> log, CancellationToken ct = default)
+    {
+        try
+        {
+            if (tv.UsedExternalSdb)
+            {
+                var sdbExe = FindLocalSdbExe();
+                if (sdbExe != null)
+                    await RunProcessAsync(sdbExe, $"-s {tv.Ip}:{tv.Port} shell 0 vd_appuninstall {appId}", ct);
+                return;
+            }
+
+            using var session = await OpenSessionAsync(tv.Ip, tv.Port, ct);
+            var outText = await session.RunServiceAsync($"shell:0 vd_appuninstall {appId}", ct);
+            if (!string.IsNullOrWhiteSpace(outText))
+                log("TV Eski Paket Temizleme: " + outText.Trim());
+        }
+        catch (Exception ex)
+        {
+            log("Eski paket temizleme atlandı: " + ex.Message);
+        }
+    }
+
     public async Task<bool> LaunchAppAsync(TvDeviceInfo tv, string appId, Action<string> log, CancellationToken ct = default)
     {
         try
@@ -252,18 +276,50 @@ public sealed class SdbClient
 
     private static string ParseDuid(string raw)
     {
-        foreach (var line in raw.Split(new[] { '\r', '\n', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        // 1. Prefer value right after ':' on a line mentioning duid/unique id (e.g. "Device unique id: XTCI7KNS7H6NC")
+        foreach (var rawLine in raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            var trimmed = line.Trim();
-            if (trimmed.Length >= 10 && trimmed.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+            var colonIdx = rawLine.IndexOf(':');
+            if (colonIdx > 0)
             {
-                if (!trimmed.Equals("duid", StringComparison.OrdinalIgnoreCase) &&
-                    !trimmed.Equals("closed", StringComparison.OrdinalIgnoreCase))
-                    return trimmed;
+                var rhs = rawLine[(colonIdx + 1)..].Trim();
+                var firstToken = rhs.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(firstToken) && firstToken.Length >= 10 &&
+                    firstToken.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+                    return firstToken;
             }
+        }
+
+        // 2. Prefer classic Samsung 13-char uppercase alphanumeric DUID (contains both letters & digits)
+        var tokens = raw.Split(new[] { '\r', '\n', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var tok in tokens)
+        {
+            var t = tok.Trim();
+            if (t.Length == 13 && t.All(c => (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) &&
+                t.Any(char.IsDigit) && t.Any(char.IsLetter))
+                return t;
+        }
+
+        // 3. Fallback: first alphanumeric token >= 10 chars with at least one digit (avoids English words like "successfully")
+        foreach (var tok in tokens)
+        {
+            var t = tok.Trim();
+            if (t.Length >= 10 && t.Any(char.IsDigit) && t.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+                return t;
+        }
+
+        foreach (var tok in tokens)
+        {
+            var t = tok.Trim();
+            if (t.Length >= 10 && t.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_') &&
+                !t.Equals("duid", StringComparison.OrdinalIgnoreCase) &&
+                !t.Equals("closed", StringComparison.OrdinalIgnoreCase))
+                return t;
         }
         return raw.Trim();
     }
+
+    public static bool IsLegacyTizenVersion(string platformVersion) => IsLegacyTizen(platformVersion);
 
     private static bool IsLegacyTizen(string platformVersion)
     {

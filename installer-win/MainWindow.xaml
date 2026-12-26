@@ -433,7 +433,7 @@
         </Grid>
 
         <!-- COLLAPSIBLE TECHNICAL LOG (Hidden by default so beginners aren't overwhelmed) -->
-        <Expander Grid.Row="4" Header="Teknik Günlük (Sorun yaşarsanız açıp kopyalayabilirsiniz)" Foreground="{StaticResource TextSecondary}" FontSize="11.5">
+        <Expander x:Name="ExpTechLog" Grid.Row="4" Header="Teknik Günlük (Sorun yaşarsanız açıp kopyalayabilirsiniz)" Foreground="{StaticResource TextSecondary}" FontSize="11.5">
             <Border Background="#0A0C12" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,6,0,0" Height="130">
                 <Grid>
                     <Grid.RowDefinitions>

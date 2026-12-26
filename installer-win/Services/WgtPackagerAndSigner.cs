@@ -14,9 +14,11 @@ namespace NovaTVKurulum.Services;
 public sealed class PackagedWgtResult
 {
     public string WgtPath { get; init; } = "";
+    public string PkgDir { get; init; } = "";
     public string AppId { get; init; } = "NovaTvS90D.NovaTV";
     public string Commit { get; init; } = "";
     public long SizeBytes { get; init; }
+    public bool UsedSha256 { get; init; }
 }
 
 /// <summary>
@@ -76,7 +78,8 @@ public sealed class WgtPackagerAndSigner
         LoadedSamsungCerts certs,
         string? optionalM3uUrl,
         Action<string> log,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool useSha256 = false)
     {
         var workRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -163,9 +166,10 @@ public sealed class WgtPackagerAndSigner
         if (!string.IsNullOrWhiteSpace(optionalM3uUrl))
             log("Yerel IPTV bağlantısı sadece bu TV paketinin içine gömüldü.");
 
-        // 3. Sign author-signature.xml and signature1.xml (exact Tizen XMLDSig SHA-512 format)
-        log("Samsung Author ve Distributor imzaları oluşturuluyor...");
-        SignPackageDirectory(pkgDir, certs);
+        // 3. Sign author-signature.xml and signature1.xml (exact Tizen XMLDSig format)
+        string algLabel = useSha256 ? "SHA-256" : "SHA-512";
+        log($"Samsung Author ve Distributor imzaları oluşturuluyor ({algLabel})...");
+        SignPackageDirectory(pkgDir, certs, useSha256);
 
         // 4. Pack into NovaTV.wgt (ZIP with forward slashes)
         string wgtPath = Path.Combine(workRoot, "NovaTV.wgt");
@@ -175,18 +179,51 @@ public sealed class WgtPackagerAndSigner
         CreateWgtArchive(pkgDir, wgtPath);
 
         var fi = new FileInfo(wgtPath);
-        log($"İmzalı NovaTV.wgt hazır ({fi.Length / 1024.0:F0} KB, sürüm: {commit}).");
+        log($"İmzalı NovaTV.wgt hazır ({fi.Length / 1024.0:F0} KB, sürüm: {commit}, imza: {algLabel}).");
 
         return new PackagedWgtResult
         {
             WgtPath = wgtPath,
+            PkgDir = pkgDir,
             AppId = ExtractAppId(configXml),
             Commit = commit,
-            SizeBytes = fi.Length
+            SizeBytes = fi.Length,
+            UsedSha256 = useSha256
         };
     }
 
-    public static void SignPackageDirectory(string pkgDir, LoadedSamsungCerts certs)
+    public PackagedWgtResult ResignExistingWgt(
+        PackagedWgtResult existing,
+        LoadedSamsungCerts certs,
+        bool useSha256,
+        Action<string> log)
+    {
+        if (string.IsNullOrWhiteSpace(existing.PkgDir) || !Directory.Exists(existing.PkgDir))
+            throw new DirectoryNotFoundException("Yeniden imzalanacak paket klasörü bulunamadı.");
+
+        string algLabel = useSha256 ? "SHA-256" : "SHA-512";
+        log($"Alternatif imza algoritması ({algLabel}) ile yeniden imzalanıyor...");
+        SignPackageDirectory(existing.PkgDir, certs, useSha256);
+
+        if (File.Exists(existing.WgtPath))
+            File.Delete(existing.WgtPath);
+        CreateWgtArchive(existing.PkgDir, existing.WgtPath);
+
+        var fi = new FileInfo(existing.WgtPath);
+        log($"Alternatif imzalı NovaTV.wgt hazır ({fi.Length / 1024.0:F0} KB, imza: {algLabel}).");
+
+        return new PackagedWgtResult
+        {
+            WgtPath = existing.WgtPath,
+            PkgDir = existing.PkgDir,
+            AppId = existing.AppId,
+            Commit = existing.Commit,
+            SizeBytes = fi.Length,
+            UsedSha256 = useSha256
+        };
+    }
+
+    public static void SignPackageDirectory(string pkgDir, LoadedSamsungCerts certs, bool useSha256 = false)
     {
         var files = Directory.GetFiles(pkgDir, "*", SearchOption.AllDirectories)
             .Select(full => Path.GetRelativePath(pkgDir, full).Replace('\\', '/'))
@@ -202,22 +239,28 @@ public sealed class WgtPackagerAndSigner
             signatureId: "AuthorSignature",
             roleUri: "http://www.w3.org/ns/widgets-digsig#role-author",
             signingCert: certs.AuthorCert,
-            caCert: certs.AuthorCaCert);
+            caCert: certs.AuthorCaCert,
+            useSha256: useSha256);
 
         File.WriteAllText(Path.Combine(pkgDir, "author-signature.xml"), authorXml, new UTF8Encoding(false));
 
-        // 2. Distributor Signature (includes author-signature.xml!)
+        // 2. Distributor Signature (includes author-signature.xml in sorted order, matching Tizen Studio)
         var distFiles = new List<string>(files) { "author-signature.xml" };
+        distFiles.Sort(StringComparer.Ordinal);
         var distXml = BuildSignatureXml(
             pkgDir,
             distFiles,
             signatureId: "DistributorSignature",
             roleUri: "http://www.w3.org/ns/widgets-digsig#role-distributor",
             signingCert: certs.DistributorCert,
-            caCert: certs.DistributorCaCert);
+            caCert: certs.DistributorCaCert,
+            useSha256: useSha256);
 
         File.WriteAllText(Path.Combine(pkgDir, "signature1.xml"), distXml, new UTF8Encoding(false));
     }
+
+    private static byte[] ComputeHash(byte[] data, bool useSha256) =>
+        useSha256 ? SHA256.HashData(data) : SHA512.HashData(data);
 
     private static string BuildSignatureXml(
         string pkgDir,
@@ -225,55 +268,67 @@ public sealed class WgtPackagerAndSigner
         string signatureId,
         string roleUri,
         X509Certificate2 signingCert,
-        X509Certificate2 caCert)
+        X509Certificate2 caCert,
+        bool useSha256)
     {
-        // Exact canonical <Object Id="prop"> verified byte-for-byte against Tizen CLI (tz.exe)
-        string objectXml =
-            $"<Object xmlns=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"prop\">" +
+        string sigMethodUri = useSha256
+            ? "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+            : "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512";
+        string digestMethodUri = useSha256
+            ? "http://www.w3.org/2001/04/xmlenc#sha256"
+            : "http://www.w3.org/2001/04/xmlenc#sha512";
+        var hashAlgName = useSha256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA512;
+
+        // Exact <Object Id="prop"> inner XML (written without redundant xmlns; canonicalized WITH xmlns for #prop digest)
+        string objectBody =
             $"<SignatureProperties xmlns:dsp=\"http://www.w3.org/2009/xmldsig-properties\">" +
             $"<SignatureProperty Id=\"profile\" Target=\"#{signatureId}\"><dsp:Profile URI=\"http://www.w3.org/ns/widgets-digsig#profile\"></dsp:Profile></SignatureProperty>" +
             $"<SignatureProperty Id=\"role\" Target=\"#{signatureId}\"><dsp:Role URI=\"{roleUri}\"></dsp:Role></SignatureProperty>" +
             $"<SignatureProperty Id=\"identifier\" Target=\"#{signatureId}\"><dsp:Identifier></dsp:Identifier></SignatureProperty>" +
-            $"</SignatureProperties></Object>";
+            $"</SignatureProperties>";
 
-        string propDigest = WrapBase64(Convert.ToBase64String(SHA512.HashData(Encoding.UTF8.GetBytes(objectXml))));
+        string objectCanonicalXml = $"<Object xmlns=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"prop\">{objectBody}</Object>";
+        string objectDocXml = $"<Object Id=\"prop\">{objectBody}</Object>";
 
-        // Exact canonical <SignedInfo> (LF line endings matching xml-exc-c14n#)
-        var si = new StringBuilder();
-        si.Append("<SignedInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n");
-        si.Append("<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></CanonicalizationMethod>\n");
-        si.Append("<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha512\"></SignatureMethod>\n");
+        string propDigest = WrapBase64(Convert.ToBase64String(ComputeHash(Encoding.UTF8.GetBytes(objectCanonicalXml), useSha256)));
+
+        // Build exact <SignedInfo> body (matching Tizen Studio byte-for-byte: NO trailing \n inside <DigestValue>)
+        var siInner = new StringBuilder();
+        siInner.Append("<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></CanonicalizationMethod>\n");
+        siInner.Append($"<SignatureMethod Algorithm=\"{sigMethodUri}\"></SignatureMethod>\n");
 
         foreach (var relPath in relativeFiles)
         {
             var fullPath = Path.Combine(pkgDir, relPath.Replace('/', Path.DirectorySeparatorChar));
             var fileBytes = File.ReadAllBytes(fullPath);
-            var digest = WrapBase64(Convert.ToBase64String(SHA512.HashData(fileBytes)));
+            var digest = WrapBase64(Convert.ToBase64String(ComputeHash(fileBytes, useSha256)));
             var uri = EncodeWidgetUri(relPath);
 
-            si.Append($"<Reference URI=\"{uri}\">\n");
-            si.Append("<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha512\"></DigestMethod>\n");
-            si.Append($"<DigestValue>{digest}\n</DigestValue>\n");
-            si.Append("</Reference>\n");
+            siInner.Append($"<Reference URI=\"{uri}\">\n");
+            siInner.Append($"<DigestMethod Algorithm=\"{digestMethodUri}\"></DigestMethod>\n");
+            siInner.Append($"<DigestValue>{digest}</DigestValue>\n");
+            siInner.Append("</Reference>\n");
         }
 
-        si.Append("<Reference URI=\"#prop\">\n");
-        si.Append("<Transforms>\n");
-        si.Append("<Transform Algorithm=\"http://www.w3.org/2006/12/xml-c14n11\"></Transform>\n");
-        si.Append("</Transforms>\n");
-        si.Append("<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha512\"></DigestMethod>\n");
-        si.Append($"<DigestValue>{propDigest}\n</DigestValue>\n");
-        si.Append("</Reference>\n");
-        si.Append("</SignedInfo>");
+        siInner.Append("<Reference URI=\"#prop\">\n");
+        siInner.Append("<Transforms>\n");
+        siInner.Append("<Transform Algorithm=\"http://www.w3.org/2006/12/xml-c14n11\"></Transform>\n");
+        siInner.Append("</Transforms>\n");
+        siInner.Append($"<DigestMethod Algorithm=\"{digestMethodUri}\"></DigestMethod>\n");
+        siInner.Append($"<DigestValue>{propDigest}</DigestValue>\n");
+        siInner.Append("</Reference>\n");
 
-        string signedInfoXml = si.ToString();
+        string signedInfoCanonicalXml =
+            $"<SignedInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n{siInner}</SignedInfo>";
+        string signedInfoDocXml =
+            $"<SignedInfo>\n{siInner}</SignedInfo>";
 
         using var rsa = signingCert.GetRSAPrivateKey()
             ?? throw new InvalidOperationException("Sertifikada RSA özel anahtarı bulunamadı.");
 
         byte[] sigBytes = rsa.SignData(
-            Encoding.UTF8.GetBytes(signedInfoXml),
-            HashAlgorithmName.SHA512,
+            Encoding.UTF8.GetBytes(signedInfoCanonicalXml),
+            hashAlgName,
             RSASignaturePadding.Pkcs1);
         string sigB64 = WrapBase64(Convert.ToBase64String(sigBytes));
 
@@ -282,14 +337,14 @@ public sealed class WgtPackagerAndSigner
 
         var doc = new StringBuilder();
         doc.Append($"<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"{signatureId}\">\n");
-        doc.Append(signedInfoXml).Append('\n');
+        doc.Append(signedInfoDocXml).Append('\n');
         doc.Append($"<SignatureValue>\n{sigB64}\n</SignatureValue>\n");
         doc.Append("<KeyInfo>\n<X509Data>\n");
         doc.Append($"<X509Certificate>\n{leafB64}\n</X509Certificate>\n");
         doc.Append($"<X509Certificate>\n{caB64}\n</X509Certificate>\n");
         doc.Append("</X509Data>\n</KeyInfo>\n");
-        doc.Append(objectXml).Append('\n');
-        doc.Append("</Signature>\n");
+        doc.Append(objectDocXml).Append('\n');
+        doc.Append("</Signature>");
 
         return doc.ToString();
     }

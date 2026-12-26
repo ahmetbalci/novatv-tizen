@@ -596,6 +596,7 @@ public partial class MainWindow : Window
             SetLiveStep(1, "active", "Televizyon bağlantısı doğrulanıyor...");
             var tv = await _sdb.InspectTvAsync(_connectedTv.Ip, _connectedTv.Port, ct);
             _connectedTv = tv;
+            Log($"TV Doğrulandı → Model: {tv.ModelName}, Tizen: {tv.PlatformVersion}, DUID: {tv.Duid}, Yol: {tv.SdkToolPath}");
             SetLiveStep(1, "done", $"Televizyon doğrulandı ({tv.ModelName})");
             ProgressInstall.Value = 20;
 
@@ -618,8 +619,9 @@ public partial class MainWindow : Window
             SetLiveStep(2, "done", "Samsung güvenlik onayı hazır");
             ProgressInstall.Value = 45;
 
-            // 3 & 4. Download latest NovaTV from GitHub & sign .wgt
+            // 3 & 4. Download latest NovaTV from GitHub & sign .wgt (prefer SHA-256 on legacy Tizen <= 3.x)
             activeIdx = 3;
+            bool preferSha256 = tv.IsLegacyTizen;
             SetLiveStep(3, "active", "En güncel NovaTV indiriliyor...");
             var pkgResult = await _packager.DownloadAndSignWgtAsync(certs, optionalM3u, msg =>
             {
@@ -631,12 +633,12 @@ public partial class MainWindow : Window
                     SetLiveStep(4, "active", "Televizyonunuza özel kurulum paketi imzalanıyor...");
                     Dispatcher.Invoke(() => ProgressInstall.Value = 62);
                 }
-            }, ct);
+            }, ct, useSha256: preferSha256);
             SetLiveStep(3, "done", $"En güncel NovaTV indirildi (Sürüm {pkgResult.Commit})");
             SetLiveStep(4, "done", "Televizyonunuza özel kurulum paketi hazırlandı");
             ProgressInstall.Value = 72;
 
-            // 5. Push & Install on TV
+            // 5. Push & Install on TV (auto-retry with alternate SHA-256/SHA-512 & clean uninstall if Error 118)
             activeIdx = 5;
             SetLiveStep(5, "active", "NovaTV televizyona yükleniyor...");
             var installProgress = new Progress<int>(pct =>
@@ -644,7 +646,19 @@ public partial class MainWindow : Window
                 ProgressInstall.Value = 72 + (pct * 0.28);
             });
 
-            await _sdb.InstallWgtAsync(tv, pkgResult.WgtPath, pkgResult.AppId, Log, installProgress, ct);
+            try
+            {
+                await _sdb.InstallWgtAsync(tv, pkgResult.WgtPath, pkgResult.AppId, Log, installProgress, ct);
+            }
+            catch (Exception installEx) when (installEx.Message.Contains("118") && !ct.IsCancellationRequested)
+            {
+                string nextAlg = pkgResult.UsedSha256 ? "SHA-512" : "SHA-256";
+                Log($"! İlk kurulum Kod 118 döndürdü. Eski paket temizlenip {nextAlg} imza ile otomatik tekrar deneniyor...");
+                SetLiveStep(5, "active", $"Uyumluluk modu ({nextAlg}) ile tekrar yükleniyor...");
+                await _sdb.UninstallAppAsync(tv, pkgResult.AppId, Log, ct);
+                pkgResult = _packager.ResignExistingWgt(pkgResult, certs, !pkgResult.UsedSha256, Log);
+                await _sdb.InstallWgtAsync(tv, pkgResult.WgtPath, pkgResult.AppId, Log, installProgress, ct);
+            }
 
             if (autoLaunch)
             {
@@ -695,9 +709,10 @@ public partial class MainWindow : Window
         TxtInstallSub.Text = "Endişelenmeyin, aşağıdaki öneriyi kontrol edip tek tıkla tekrar deneyebilirsiniz:";
         TxtErrorFriendly.Text = friendlyText;
         CardError.Visibility = Visibility.Visible;
+        ExpTechLog.IsExpanded = true;
     }
 
-    private static string FormatFriendlyError(int step, Exception ex)
+    private string FormatFriendlyError(int step, Exception ex)
     {
         var msg = ex.Message;
         if (step == 1 || msg.Contains("bağlanılamadı", StringComparison.OrdinalIgnoreCase))
@@ -718,8 +733,18 @@ public partial class MainWindow : Window
                    $"Detay: {msg}";
 
         if (msg.Contains("118"))
+        {
+            var tvInfo = _connectedTv != null
+                ? $"TV: {_connectedTv.ModelName} (Tizen {_connectedTv.PlatformVersion}, DUID: {_connectedTv.Duid})"
+                : "";
+            var rawLine = msg.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault(l => l.Contains("118") && (l.Contains("val[") || l.Contains("error") || l.Contains("failed"))) ?? "";
             return "Televizyon güvenlik sertifikasını kabul etmedi (Kod 118).\n" +
-                   "• 'Geri' dönüp Gelişmiş Seçenekler → 'Sertifikayı sıfırdan oluştur' kutusunu işaretleyerek tekrar deneyin.";
+                   "• TV'de Ayarlar → Genel → Sistem Yöneticisi → Saat bölümünden tarih/saatin BUGÜN ve 'Otomatik' olduğunu doğrulayın.\n" +
+                   "• Ardından 'TV Ayarlarına Dön' → Adım 4 → Gelişmiş Seçenekler → 'Sertifikayı sıfırdan oluştur' kutusunu işaretleyip tekrar deneyin.\n" +
+                   (string.IsNullOrEmpty(tvInfo) ? "" : $"\n{tvInfo}") +
+                   (string.IsNullOrEmpty(rawLine) ? "" : $"\nTV Yanıtı: {rawLine.Trim()}");
+        }
 
         return $"Beklenmeyen bir hata oluştu:\n{msg}";
     }
