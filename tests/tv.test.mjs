@@ -115,3 +115,29 @@ test('concurrent cast and credit lookups match independently', async () => {
   assert.deepEqual(cast.series, [show]);
   assert.deepEqual(credit.movies, [movie]);
 });
+
+const { keepTop, sortInBatches } = await vite.ssrLoadModule('/src/services/ranking.ts');
+
+test('home rankings preserve provider order on ties and cap each rail', () => {
+  const items = Array.from({ length: 30000 }, (_, id) => ({ id, value: id * 29 % 115 }));
+  const compare = (a, b) => b.value - a.value;
+  const expected = items.slice().sort(compare);
+  for (const limit of [10, 16, 18]) {
+    const top = [];
+    for (const item of items) keepTop(top, item, limit, compare);
+    assert.deepEqual(top, expected.slice(0, limit));
+  }
+});
+
+test('background sort yields and agrees with a stable sort including partial blocks', () => {
+  for (const size of [0, 1, 127, 128, 129, 512, 513, 30001]) {
+    const items = Array.from({ length: size }, (_, i) => i);
+    const rank = n => n * 31 % 257;
+    const job = sortInBatches(items, rank, (a, b) => b - a);
+    let step = job.next();
+    if (size > 128) assert.equal(step.done, false);
+    while (!step.done) step = job.next();
+    assert.deepEqual(step.value, items.slice().sort((a, b) => rank(b) - rank(a)));
+    assert.ok(items.every((value, i) => value === i));
+  }
+});

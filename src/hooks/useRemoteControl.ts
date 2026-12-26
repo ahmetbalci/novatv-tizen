@@ -184,14 +184,16 @@ function scrollToCard(box: HTMLElement, axis: 'scrollTop' | 'scrollLeft', delta:
   scrollFrames.delete(box);
   if (Math.abs(delta) < 1) return;
   const from = box[axis];
-  if (!animate || frame !== undefined || Math.abs(delta) > 650 ||
+  const repeating = frame !== undefined && axis === 'scrollLeft' && box.closest('.home-rails');
+  if (!animate || (frame !== undefined && !repeating) || Math.abs(delta) > 650 ||
       document.body.classList.contains('legacy-tv') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     box[axis] = from + delta;
     return;
   }
+  const duration = repeating ? 85 : 130;
   const start = performance.now();
   const step = () => {
-    const t = Math.min(1, (performance.now() - start) / 130);
+    const t = Math.min(1, (performance.now() - start) / duration);
     box[axis] = from + delta * (1 - (1 - t) ** 3);
     if (t < 1) scrollFrames.set(box, requestAnimationFrame(step));
     else scrollFrames.delete(box);
@@ -212,7 +214,8 @@ export function focusAndReveal(el: HTMLElement, animate = false): void {
     const dy = first ? -main.scrollTop : top < 0 ? top : Math.max(0, bottom);
     el.focus({ preventScroll: true });
     if (rail && row) {
-      const left = rect.left - row.left - 14;
+      const rank = el.closest('.top10-item');
+      const left = (rank ? rank.getBoundingClientRect().left : rect.left) - row.left - 14;
       const right = rect.right - row.right + 14;
       scrollToCard(rail, 'scrollLeft', left < 0 ? left : Math.max(0, right), animate);
     }
@@ -381,6 +384,20 @@ function navigate(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): boolean {
     if (candidates.length === 0) return false;
     focusAndReveal(candidates[0].el);
     return true;
+  }
+
+  // Home rails are single lines. Avoid reading layout for the current
+  // tile or comparing every button when the next card is already known.
+  if ((direction === 'LEFT' || direction === 'RIGHT') && active.closest('.home-rails .rail-row')) {
+    verticalOrigin = null;
+    const tile = active.closest('.top10-item') || active;
+    const sibling = direction === 'LEFT' ? tile.previousElementSibling : tile.nextElementSibling;
+    const target = sibling?.matches('.top10-item') ? sibling.querySelector('.poster-card') : sibling;
+    if (target instanceof HTMLElement && target.matches('[data-focusable="true"]:not([disabled])')) {
+      focusAndReveal(target, true);
+      return true;
+    }
+    if (direction === 'RIGHT') return false;
   }
 
   const cur = active.getBoundingClientRect();

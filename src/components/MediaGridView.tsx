@@ -1,3 +1,4 @@
+import { sortInBatches } from '../services/ranking';
 import { CategoryList } from './CategoryList';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -149,6 +150,10 @@ function matchesQuickFilter(meta: SortMeta, filter: QuickFilter): boolean {
   return true;
 }
 
+function byRelease(a: SortMeta, b: SortMeta) {
+  return b.year - a.year || b.releaseTime - a.releaseTime || b.addedTime - a.addedTime;
+}
+
 function sortItems<T extends VodMovie | SeriesItem>(list: T[], sortBy: SortKey): T[] {
   if (sortBy === 'default' || list.length <= 1) return list;
 
@@ -157,12 +162,7 @@ function sortItems<T extends VodMovie | SeriesItem>(list: T[], sortBy: SortKey):
 
   switch (sortBy) {
     case 'release_desc':
-      pairs.sort(
-        (a, b) =>
-          b.meta.year - a.meta.year ||
-          b.meta.releaseTime - a.meta.releaseTime ||
-          b.meta.addedTime - a.meta.addedTime
-      );
+      pairs.sort((a, b) => byRelease(a.meta, b.meta));
       break;
     case 'added_desc':
       pairs.sort(
@@ -216,23 +216,27 @@ function sortedCatalog<T extends SeriesItem | VodMovie>(items: T[], sort: SortKe
 // A direct visit can fill the same cache first, in which case skip that list.
 export function prepareMediaOrder(movies: VodMovie[], series: SeriesItem[]) {
   const lists = [movies, series];
-  let index = 0;
+  let job: Generator<void, (VodMovie | SeriesItem)[]> | undefined;
   let timer: ReturnType<typeof setTimeout>;
   function next() {
     const items = lists[0];
     if (!items) return;
     if (!newest.has(items)) {
+      job ??= sortInBatches<VodMovie | SeriesItem, SortMeta>(items, getSortMeta, byRelease);
       const until = performance.now() + 4;
-      while (index < items.length) {
-        getSortMeta(items[index++]);
-        if (index % 64 === 0 && performance.now() >= until) {
+      for (;;) {
+        const result = job.next();
+        if (result.done) {
+          newest.set(items, result.value);
+          break;
+        }
+        if (performance.now() >= until) {
           timer = setTimeout(next, 8);
           return;
         }
       }
-      sortedCatalog<SeriesItem | VodMovie>(items, 'release_desc');
     }
-    index = 0;
+    job = undefined;
     lists.shift();
     if (lists.length) timer = setTimeout(next, 8);
   }

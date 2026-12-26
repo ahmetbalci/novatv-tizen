@@ -816,7 +816,7 @@ export const App: React.FC = () => {
                     favorites={favorites}
                     progressMap={progressMap}
                     onPlayItem={startPlaying}
-                    onPlayLive={(ch) => handlePlayLive(ch)}
+                    onPlayLive={handlePlayLive}
                     onOpenMovie={setDetailMovie}
                     onOpenSeries={setDetailSeries}
                     onNavigate={handleSelectSection}
@@ -865,7 +865,7 @@ export const App: React.FC = () => {
                     favorites={favorites}
                     watchHistory={watchHistory}
                     onPlayItem={startPlaying}
-                    onPlayLive={(ch) => handlePlayLive(ch)}
+                    onPlayLive={handlePlayLive}
                     onOpenMovie={setDetailMovie}
                     onOpenSeries={setDetailSeries}
                     onRemoveContinue={(key) => {
@@ -880,7 +880,7 @@ export const App: React.FC = () => {
                   <SearchView
                     catalog={catalog}
                     initialQuery={remoteSearchQuery}
-                    onPlayLive={(ch) => handlePlayLive(ch)}
+                    onPlayLive={handlePlayLive}
                     onOpenMovie={setDetailMovie}
                     onOpenSeries={setDetailSeries}
                   />

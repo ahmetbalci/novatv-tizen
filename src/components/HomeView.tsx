@@ -1,3 +1,4 @@
+import { keepTop } from '../services/ranking';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -81,61 +82,38 @@ function formatRemaining(pos: number, dur: number): string {
 const homeCache = new WeakMap<CatalogBundle, ReturnType<typeof curate>>();
 
 function curate(catalog: CatalogBundle) {
-  const movieScored = catalog.vodMovies.map((item) => ({
-    item,
-    year: quickYear(item),
-    rating: quickRating(item),
-    added: quickAdded(item),
-    uhd: isUhdItem(item),
-    hasArt: Boolean(item.backdrop || item.streamIcon),
-  }));
-
-  const seriesScored = catalog.seriesList.map((item) => ({
-    item,
-    year: quickYear(item),
-    rating: quickRating(item),
-    added: quickAdded(item),
-    uhd: isUhdItem(item),
-    hasArt: Boolean(item.backdrop || item.cover),
-  }));
-
-  const newestMovies = [...movieScored]
-    .sort((a, b) => b.year - a.year || b.added - a.added)
-    .slice(0, 18)
-    .map((x) => x.item);
-
-  const newestSeries = [...seriesScored]
-    .sort((a, b) => b.year - a.year || b.added - a.added)
-    .slice(0, 18)
-    .map((x) => x.item);
-
-  const uhdMovies = movieScored
-    .filter((x) => x.uhd)
-    .sort((a, b) => b.year - a.year || b.rating - a.rating)
-    .slice(0, 16)
-    .map((x) => x.item);
-
-  // Top 10: highest-rated recent titles with artwork
-  const topPool: Array<{ entry: SpotlightEntry; score: number }> = [];
-  for (const m of movieScored) {
-    if (!m.hasArt) continue;
-    if (m.rating >= 6.8 || m.year >= 2024) {
-      topPool.push({
-        entry: { kind: 'movie', item: m.item },
-        score: m.rating * 10 + (m.year >= 2024 ? 14 : m.year >= 2022 ? 6 : 0) + (m.item.backdrop ? 4 : 0),
-      });
-    }
+  type Ranked<T> = { item: T; year: number; added: number; rating: number };
+  type TopEntry = { entry: SpotlightEntry; score: number };
+  const recent = (a: Ranked<unknown>, b: Ranked<unknown>) => b.year - a.year || b.added - a.added;
+  const quality = (a: Ranked<unknown>, b: Ranked<unknown>) => b.year - a.year || b.rating - a.rating;
+  const score = (a: TopEntry, b: TopEntry) => b.score - a.score;
+  const topPool: TopEntry[] = [];
+  const movies: Ranked<VodMovie>[] = [];
+  const series: Ranked<SeriesItem>[] = [];
+  const uhd: Ranked<VodMovie>[] = [];
+  const rank = <T extends SeriesItem | VodMovie>(item: T) => ({
+    item, year: quickYear(item), rating: quickRating(item), added: quickAdded(item),
+  });
+  const spotlight = (entry: SpotlightEntry, year: number, rating: number) => {
+    if (rating < 6.8 && year < 2024) return;
+    keepTop(topPool, {
+      entry, score: rating * 10 + (year >= 2024 ? 14 : year >= 2022 ? 6 : 0) + (entry.item.backdrop ? 4 : 0),
+    }, 10, score);
+  };
+  for (const item of catalog.vodMovies) {
+    const row = rank(item);
+    keepTop(movies, row, 18, recent);
+    if (isUhdItem(item)) keepTop(uhd, row, 16, quality);
+    if (item.backdrop || item.streamIcon) spotlight({ kind: 'movie', item }, row.year, row.rating);
   }
-  for (const s of seriesScored) {
-    if (!s.hasArt) continue;
-    if (s.rating >= 6.8 || s.year >= 2024) {
-      topPool.push({
-        entry: { kind: 'series', item: s.item },
-        score: s.rating * 10 + (s.year >= 2024 ? 14 : s.year >= 2022 ? 6 : 0) + (s.item.backdrop ? 4 : 0),
-      });
-    }
+  for (const item of catalog.seriesList) {
+    const row = rank(item);
+    keepTop(series, row, 18, recent);
+    if (item.backdrop || item.cover) spotlight({ kind: 'series', item }, row.year, row.rating);
   }
-  topPool.sort((a, b) => b.score - a.score);
+  const newestMovies = movies.map(row => row.item);
+  const newestSeries = series.map(row => row.item);
+  const uhdMovies = uhd.map(row => row.item);
   const top10 = topPool.slice(0, 10).map((x) => x.entry);
 
   const initialHero: SpotlightEntry | null =
@@ -153,7 +131,144 @@ function curate(catalog: CatalogBundle) {
   };
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({
+export const HomeView = React.memo((props: HomeViewProps) => {
+  const { account, catalog, onOpenMovie, onOpenSeries, onNavigate } = props;
+
+  const curated = useMemo(() => {
+    const cached = homeCache.get(catalog);
+    if (cached) return cached;
+    const rows = curate(catalog);
+    homeCache.set(catalog, rows);
+    return rows;
+  }, [catalog]);
+
+  const [spotlight, setSpotlight] = useState<SpotlightEntry | null>(curated.initialHero);
+  const spotlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const heroRef = useRef<HTMLElement>(null);
+  const pending = useRef<SpotlightEntry | null>(null);
+  const showPreview = useCallback(() => {
+    const entry = pending.current;
+    const section = heroRef.current;
+    if (!entry || !section || document.hidden || document.querySelector('[data-focus-scope]')) return;
+    if (section.getBoundingClientRect().bottom <= 0) return;
+    pending.current = null;
+    setSpotlight(prev => prev?.kind === entry.kind && prev.item.id === entry.item.id ? prev : entry);
+  }, []);
+
+  useEffect(() => {
+    setSpotlight(curated.initialHero);
+    pending.current = null;
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) showPreview();
+    });
+    if (heroRef.current) observer?.observe(heroRef.current);
+    return () => {
+      observer?.disconnect();
+      if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
+    };
+  }, [curated, showPreview]);
+
+  const previewSpotlight = useCallback((entry: SpotlightEntry) => {
+    if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
+    pending.current = entry;
+    spotlightTimerRef.current = setTimeout(showPreview, 320);
+  }, [showPreview]);
+
+  const hero = spotlight || curated.initialHero;
+  const heroKey = hero ? `${hero.kind}:${hero.item.id}` : 'none';
+  const heroYear = hero
+    ? hero.kind === 'movie'
+      ? hero.item.year || (quickYear(hero.item) || undefined)
+      : hero.item.releaseDate?.slice(0, 4) || (quickYear(hero.item) || undefined)
+    : undefined;
+  const heroUhd = hero ? isUhdItem(hero.item) : false;
+
+  return (
+    <div>
+      {hero && (
+        <section className="hero-section" ref={heroRef} onFocus={showPreview}>
+          <SmartImage
+            key={heroKey}
+            src={
+              hero.kind === 'movie'
+                ? hero.item.backdrop ||
+                  getCachedPoster(account.id, 'movie', hero.item.id) ||
+                  hero.item.streamIcon
+                : hero.item.backdrop ||
+                  getCachedPoster(account.id, 'series', hero.item.id) ||
+                  hero.item.cover
+            }
+            alt={hero.item.name}
+            variant="backdrop"
+            className="hero-bg-img"
+            fallback={null}
+          />
+          <div className="hero-scrim" />
+          <div className="hero-content">
+            <div className="hero-badges">
+              <span className="badge badge-accent">
+                {hero.kind === 'movie' ? 'ÖNE ÇIKAN FİLM' : 'ÖNE ÇIKAN DİZİ'}
+              </span>
+              {heroUhd && <span className="badge">4K HDR</span>}
+              {hero.item.rating && (
+                <span className="badge badge-gold">
+                  <Star size={13} fill="currentColor" /> {hero.item.rating}
+                </span>
+              )}
+              {heroYear && <span className="badge">{heroYear}</span>}
+              {hero.item.genre && <span className="badge">{hero.item.genre}</span>}
+            </div>
+
+            <h1 className="hero-title">{hero.item.name}</h1>
+
+            <p className="hero-plot">
+              {hero.item.plot ||
+                '4K OLED sinema deneyimi, çoklu ses (dublaj) ve gelişmiş altyazı kontrolüyle hemen izle.'}
+            </p>
+
+            <div className="hero-actions">
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-primary"
+                onClick={() =>
+                  hero.kind === 'movie' ? onOpenMovie(hero.item) : onOpenSeries(hero.item)
+                }
+              >
+                <Play size={19} fill="currentColor" />
+                {hero.kind === 'movie' ? 'İzle / Detaylar' : 'Bölümleri Gör'}
+              </button>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost"
+                onClick={() => onNavigate(hero.kind === 'movie' ? 'movies' : 'series')}
+              >
+                <Info size={18} />
+                Tüm {hero.kind === 'movie' ? 'Filmler' : 'Diziler'}
+              </button>
+              <button
+                type="button"
+                data-focusable="true"
+                className="btn btn-ghost"
+                onClick={() => onNavigate('live')}
+              >
+                <Tv size={18} />
+                Canlı TV ({catalog.liveChannels.length})
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <HomeRails {...props} curated={curated} previewSpotlight={previewSpotlight} />
+    </div>
+  );
+});
+
+// Changing the hero must leave the poster rows and their image callbacks alone.
+const HomeRails = React.memo(({
   account,
   useDevProxy,
   catalog,
@@ -166,47 +281,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenMovie,
   onOpenSeries,
   onNavigate,
+  curated,
+  previewSpotlight,
+}: HomeViewProps & {
+  curated: ReturnType<typeof curate>;
+  previewSpotlight: (entry: SpotlightEntry) => void;
 }) => {
-  const curated = useMemo(() => {
-    const cached = homeCache.get(catalog);
-    if (cached) return cached;
-    const rows = curate(catalog);
-    homeCache.set(catalog, rows);
-    return rows;
-  }, [catalog]);
-
-  const [spotlight, setSpotlight] = useState<SpotlightEntry | null>(curated.initialHero);
-  const spotlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    setSpotlight(curated.initialHero);
-  }, [curated.initialHero]);
-
-  useEffect(() => {
-    return () => {
-      if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
-    };
-  }, []);
-
-  // Debounced dynamic Spotlight update (220ms) so fast D-pad browsing has zero stutter
-  const previewSpotlight = useCallback((entry: SpotlightEntry) => {
-    if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
-    spotlightTimerRef.current = setTimeout(() => {
-      setSpotlight((prev) =>
-        prev && prev.kind === entry.kind && prev.item.id === entry.item.id ? prev : entry
-      );
-    }, 220);
-  }, []);
-
-  const hero = spotlight || curated.initialHero;
-  const heroKey = hero ? `${hero.kind}:${hero.item.id}` : 'none';
-  const heroYear = hero
-    ? hero.kind === 'movie'
-      ? hero.item.year || (quickYear(hero.item) || undefined)
-      : hero.item.releaseDate?.slice(0, 4) || (quickYear(hero.item) || undefined)
-    : undefined;
-  const heroUhd = hero ? isUhdItem(hero.item) : false;
-
   const renderMovieCard = (movie: VodMovie, extraClass = '') => {
     const prog = progressMap[`movie:${movie.id}`];
     const pct =
@@ -290,83 +370,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   return (
-    <div>
-      {hero && (
-        <section className="hero-section">
-          <SmartImage
-            key={heroKey}
-            src={
-              hero.kind === 'movie'
-                ? hero.item.backdrop ||
-                  getCachedPoster(account.id, 'movie', hero.item.id) ||
-                  hero.item.streamIcon
-                : hero.item.backdrop ||
-                  getCachedPoster(account.id, 'series', hero.item.id) ||
-                  hero.item.cover
-            }
-            alt={hero.item.name}
-            variant="backdrop"
-            className="hero-bg-img"
-            fallback={null}
-          />
-          <div className="hero-scrim" />
-          <div className="hero-content">
-            <div className="hero-badges">
-              <span className="badge badge-accent">
-                {hero.kind === 'movie' ? 'ÖNE ÇIKAN FİLM' : 'ÖNE ÇIKAN DİZİ'}
-              </span>
-              {heroUhd && <span className="badge">4K HDR</span>}
-              {hero.item.rating && (
-                <span className="badge badge-gold">
-                  <Star size={13} fill="currentColor" /> {hero.item.rating}
-                </span>
-              )}
-              {heroYear && <span className="badge">{heroYear}</span>}
-              {hero.item.genre && <span className="badge">{hero.item.genre}</span>}
-            </div>
-
-            <h1 className="hero-title">{hero.item.name}</h1>
-
-            <p className="hero-plot">
-              {hero.item.plot ||
-                '4K OLED sinema deneyimi, çoklu ses (dublaj) ve gelişmiş altyazı kontrolüyle hemen izle.'}
-            </p>
-
-            <div className="hero-actions">
-              <button
-                type="button"
-                data-focusable="true"
-                className="btn btn-primary"
-                onClick={() =>
-                  hero.kind === 'movie' ? onOpenMovie(hero.item) : onOpenSeries(hero.item)
-                }
-              >
-                <Play size={19} fill="currentColor" />
-                {hero.kind === 'movie' ? 'İzle / Detaylar' : 'Bölümleri Gör'}
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                className="btn btn-ghost"
-                onClick={() => onNavigate(hero.kind === 'movie' ? 'movies' : 'series')}
-              >
-                <Info size={18} />
-                Tüm {hero.kind === 'movie' ? 'Filmler' : 'Diziler'}
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                className="btn btn-ghost"
-                onClick={() => onNavigate('live')}
-              >
-                <Tv size={18} />
-                Canlı TV ({catalog.liveChannels.length})
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
       <div className="home-rails">
         {/* Kaldığın Yerden Devam Et */}
         {continueWatching.length > 0 && (
@@ -656,6 +659,5 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </section>
         )}
       </div>
-    </div>
   );
-};
+});

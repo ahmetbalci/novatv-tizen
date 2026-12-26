@@ -35,6 +35,7 @@ import { isTizenRuntime } from '../services/urlParser';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
 import { remoteClient } from '../remote/remoteClient';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
+import { ChannelWindow } from './ChannelWindow';
 import { CatalogFilterInput } from './TvKeyboard';
 
 interface VideoPlayerOverlayProps {
@@ -95,7 +96,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const mouseHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mouseLongPressedRef = useRef<boolean>(false);
 
-  const activeChannelBtnRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const errorBoxRef = useRef<HTMLDivElement | null>(null);
   const seekBarRef = useRef<HTMLButtonElement | null>(null);
@@ -122,7 +122,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [osdVisible, setOsdVisible] = useState(true);
   const [drawer, setDrawer] = useState<DrawerMode>('none');
   const [channelFilter, setChannelFilter] = useState('');
-  const [channelLimit, setChannelLimit] = useState(250);
   const [aspectRatio, setAspectRatio] = useState<'contain' | 'cover' | 'stretch'>(
     playerSettings.aspectRatio
   );
@@ -145,11 +144,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   }, []);
 
   const useAvPlay = isTizenRuntime() && Boolean(window.webapis?.avplay);
-
-  const changeChannelFilter = useCallback((value: string) => {
-    setChannelFilter(value);
-    setChannelLimit(250);
-  }, []);
 
   const filteredLiveChannels = useMemo(() => {
     const q = channelFilter.trim().toLowerCase();
@@ -246,26 +240,23 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const openChannelDrawer = useCallback(() => {
     if (item.kind !== 'live' || liveChannels.length === 0) return;
     cancelZap();
-    const currentIdx = liveChannels.findIndex((c) => c.id === item.id);
-    if (currentIdx >= channelLimit - 20) {
-      setChannelLimit(currentIdx + 120);
-    }
     if (drawer === 'channels') {
       closeDrawer();
     } else {
       openDrawer('channels');
     }
-  }, [item.kind, item.id, liveChannels, channelLimit, drawer, openDrawer, closeDrawer, cancelZap]);
+  }, [item.kind, liveChannels.length, drawer, openDrawer, closeDrawer, cancelZap]);
+
+  const chooseChannel = useCallback((channel: LiveChannel) => {
+    cancelZap();
+    onSwitchLiveChannel?.(channel);
+    closeDrawer();
+  }, [cancelZap, onSwitchLiveChannel, closeDrawer]);
 
   // Auto-focus inside EVERY opened drawer (Audio, Subtitle, Channels) so TV D-Pad works immediately!
   useEffect(() => {
     if (drawer === 'none') return;
     const t = setTimeout(() => {
-      if (drawer === 'channels' && activeChannelBtnRef.current) {
-        activeChannelBtnRef.current.scrollIntoView({ behavior: 'auto', block: 'center' });
-        activeChannelBtnRef.current.focus({ preventScroll: true });
-        return;
-      }
       const box = drawerRef.current;
       if (!box) return;
       const target =
@@ -323,40 +314,37 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     };
   }, []);
 
-  // Netflix-style 10-second auto-countdown for Next Episode
+  // Pausing, seeking or waiting for data must not advance to another episode.
   useEffect(() => {
-    if (!showNextBanner || nextDismissed || !item.nextEpisode || !onPlayNextEpisode) {
-      return;
-    }
-    setNextCountdown(10);
-    const interval = setInterval(() => {
-      setNextCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          onPlayNextEpisode(item.nextEpisode!);
-          return 0;
-        }
-        return prev - 1;
-      });
+    if (!showNextBanner) setNextCountdown(10);
+  }, [showNextBanner]);
+
+  useEffect(() => {
+    const next = item.nextEpisode;
+    if (!showNextBanner || nextDismissed || !next || !onPlayNextEpisode || scrubSec !== null) return;
+    if (playbackState !== 'playing' && playbackState !== 'ended') return;
+    const timer = setTimeout(() => {
+      if (nextCountdown <= 1) onPlayNextEpisode(next);
+      else setNextCountdown(nextCountdown - 1);
     }, 1000);
-    return () => clearInterval(interval);
-  }, [showNextBanner, nextDismissed, item.nextEpisode, onPlayNextEpisode]);
+    return () => clearTimeout(timer);
+  }, [showNextBanner, nextDismissed, item.nextEpisode, onPlayNextEpisode, scrubSec, playbackState, nextCountdown]);
 
   // Fetch Now & Next EPG when showing Live TV compact zapping bar
   useEffect(() => {
-    if (item.kind !== 'live' || !account || !zappingVisible) return;
+    if (item.kind !== 'live' || !account || !zappingVisible || zapPreview || osdVisible) return;
     let cancelled = false;
-    fetchShortEpg(account, item.id, playerSettings.useDevProxy, 2)
-      .then((entries) => {
-        if (!cancelled) setZappingEpg(entries);
-      })
-      .catch(() => {
-        if (!cancelled) setZappingEpg([]);
-      });
+    // Skip programme lookups for channels passed over during a burst.
+    const timer = setTimeout(() => {
+      fetchShortEpg(account, item.id, playerSettings.useDevProxy, 2)
+        .then(entries => { if (!cancelled) setZappingEpg(entries); })
+        .catch(() => { if (!cancelled) setZappingEpg([]); });
+    }, 280);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [account, item.kind, item.id, playerSettings.useDevProxy, zappingVisible]);
+  }, [account, item.kind, item.id, playerSettings.useDevProxy, zappingVisible, zapPreview, osdVisible]);
 
   // Body transparency for Samsung AVPlay hardware video plane behind HTML OSD
   useEffect(() => {
@@ -1621,14 +1609,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           className="osd-drawer osd-drawer-left"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            if (el.scrollTop + el.clientHeight >= el.scrollHeight - 400) {
-              setChannelLimit((prev) =>
-                prev < filteredLiveChannels.length ? prev + 200 : prev
-              );
-            }
-          }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h3 style={{ margin: 0, fontSize: 20 }}>
@@ -1648,58 +1628,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             className="text-input"
             placeholder="Kanal adı veya numara ara..."
             value={channelFilter}
-            onChange={changeChannelFilter}
+            onChange={setChannelFilter}
           />
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {filteredLiveChannels.slice(0, channelLimit).map((ch, idx) => {
-              const isCurrent = ch.id === item.id;
-              return (
-                <button
-                  key={ch.id}
-                  ref={isCurrent ? activeChannelBtnRef : undefined}
-                  type="button"
-                  data-focusable="true"
-                  className={`track-option ${isCurrent ? 'active' : ''}`}
-                  style={{ gap: 12, justifyContent: 'flex-start' }}
-                  onFocus={() => {
-                    if (idx >= channelLimit - 20 && channelLimit < filteredLiveChannels.length) {
-                      setChannelLimit((prev) => prev + 200);
-                    }
-                  }}
-                  onClick={() => {
-                    onSwitchLiveChannel?.(ch);
-                    closeDrawer();
-                  }}
-                >
-                  <SmartImage
-                    src={ch.streamIcon}
-                    alt={ch.name}
-                    variant="logo"
-                    className="channel-logo"
-                    style={{ width: 40, height: 28 }}
-                    fallback={
-                      <ChannelBadgeFallback
-                        name={ch.name}
-                        style={{ width: 40, height: 28, fontSize: 9 }}
-                      />
-                    }
-                  />
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    #{ch.num} {ch.name}
-                  </span>
-                  {isCurrent && <Check size={16} color="#ff2a3c" />}
-                </button>
-              );
-            })}
-          </div>
+          <ChannelWindow channels={filteredLiveChannels} activeId={item.id} onSelect={chooseChannel} />
         </div>
       )}
     </div>
