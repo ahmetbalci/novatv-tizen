@@ -1,3 +1,4 @@
+import { logTv } from '../services/tvDiagnostics';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -34,7 +35,7 @@ import { isTizenRuntime } from '../services/urlParser';
 import { mapKeyEventToAction, moveSpatialFocus } from '../hooks/useRemoteControl';
 import { remoteClient } from '../remote/remoteClient';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
-import { TvSearchInput } from './TvKeyboard';
+import { CatalogFilterInput } from './TvKeyboard';
 
 interface VideoPlayerOverlayProps {
   account?: IptvAccount;
@@ -101,7 +102,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const playPauseBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevFocusBeforeDrawerRef = useRef<HTMLElement | null>(null);
   const scrubSecRef = useRef<number | null>(null);
-  const scrubCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrubStreakRef = useRef<{ dir: -1 | 1; count: number; at: number }>({
     dir: 1,
     count: 0,
@@ -135,8 +135,21 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const zappingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zappedSwitchRef = useRef(false);
+  const zapTimer = useRef<ReturnType<typeof setTimeout>>();
+  const zapIndex = useRef<number | null>(null);
+  const [zapPreview, setZapPreview] = useState<LiveChannel | null>(null);
+  const cancelZap = useCallback(() => {
+    clearTimeout(zapTimer.current);
+    zapIndex.current = null;
+    setZapPreview(null);
+  }, []);
 
   const useAvPlay = isTizenRuntime() && Boolean(window.webapis?.avplay);
+
+  const changeChannelFilter = useCallback((value: string) => {
+    setChannelFilter(value);
+    setChannelLimit(250);
+  }, []);
 
   const filteredLiveChannels = useMemo(() => {
     const q = channelFilter.trim().toLowerCase();
@@ -188,24 +201,15 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   }, [revealOsd]);
 
   const commitScrub = useCallback(() => {
-    if (scrubCommitTimerRef.current) {
-      clearTimeout(scrubCommitTimerRef.current);
-      scrubCommitTimerRef.current = null;
-    }
     const target = scrubSecRef.current;
     if (target === null) return;
     scrubSecRef.current = null;
     setScrubSec(null);
-    setCurrentSec(target);
-    currentTimeRef.current = target;
+    // Save only positions confirmed by the media engine.
     engineRef.current?.seekTo(target);
   }, []);
 
   const cancelScrub = useCallback(() => {
-    if (scrubCommitTimerRef.current) {
-      clearTimeout(scrubCommitTimerRef.current);
-      scrubCommitTimerRef.current = null;
-    }
     scrubSecRef.current = null;
     setScrubSec(null);
   }, []);
@@ -214,12 +218,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     (dir: -1 | 1) => {
       if (item.kind === 'live') return;
       const dur = durationRef.current;
-      if (!dur || dur <= 0) {
-        engineRef.current?.seekBy(dir * 15);
-        revealOsd();
-        return;
-      }
-
       const now = Date.now();
       const st = scrubStreakRef.current;
       if (st.dir === dir && now - st.at < 700) {
@@ -236,17 +234,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         st.count <= 2 ? 10 : st.count <= 5 ? 20 : st.count <= 9 ? 30 : st.count <= 14 ? 60 : 120;
 
       const base = scrubSecRef.current !== null ? scrubSecRef.current : currentTimeRef.current;
-      const next = Math.max(0, Math.min(dur, base + dir * step));
+      const next = Math.max(0, Math.min(dur || Infinity, base + dir * step));
       scrubSecRef.current = next;
       setScrubSec(next);
       setOsdVisible(true);
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     },
-    [item.kind, revealOsd]
+    [item.kind]
   );
 
   const openChannelDrawer = useCallback(() => {
     if (item.kind !== 'live' || liveChannels.length === 0) return;
+    cancelZap();
     const currentIdx = liveChannels.findIndex((c) => c.id === item.id);
     if (currentIdx >= channelLimit - 20) {
       setChannelLimit(currentIdx + 120);
@@ -256,7 +255,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     } else {
       openDrawer('channels');
     }
-  }, [item.kind, item.id, liveChannels, channelLimit, drawer, openDrawer, closeDrawer]);
+  }, [item.kind, item.id, liveChannels, channelLimit, drawer, openDrawer, closeDrawer, cancelZap]);
 
   // Auto-focus inside EVERY opened drawer (Audio, Subtitle, Channels) so TV D-Pad works immediately!
   useEffect(() => {
@@ -319,7 +318,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   useEffect(() => {
     return () => {
-      if (scrubCommitTimerRef.current) clearTimeout(scrubCommitTimerRef.current);
       if (zappingTimerRef.current) clearTimeout(zappingTimerRef.current);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
@@ -373,6 +371,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Initialize & load media engine
   useEffect(() => {
     setErrorMsg('');
+    setAudioTracks([]);
+    setSubtitleTracks([]);
     setPlaybackState('loading');
     setSubtitleCue('');
     setShowNextBanner(false);
@@ -380,6 +380,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     setNextCountdown(10);
     setZappingEpg([]);
     lastSavedSecRef.current = 0;
+    currentTimeRef.current = item.resumePosition || 0;
+    cancelZap();
+    durationRef.current = 0;
+    setCurrentSec(item.resumePosition || 0);
+    setDurationSec(item.duration || 0);
+    cancelScrub();
+    scrubStreakRef.current.count = 0;
+    setBufferPercent(0);
 
     if (zappedSwitchRef.current && item.kind === 'live') {
       zappedSwitchRef.current = false;
@@ -390,7 +398,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
 
     const engine = createPlayerEngine(videoRef.current, {
-      onStateChange: (state) => setPlaybackState(state),
+      onStateChange: (state) => {
+        setPlaybackState(state);
+        if (state === 'loading') setBufferPercent(0);
+      },
       onBufferingProgress: (pct) => setBufferPercent(pct),
       onTimeUpdate: (cur, dur) => {
         currentTimeRef.current = cur;
@@ -403,9 +414,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           onProgressSave(item, cur, dur);
         }
 
-        if (item.nextEpisode && dur > 60 && dur - cur <= 20) {
-          setShowNextBanner(true);
-        }
+        if (item.nextEpisode && dur > 60) setShowNextBanner(dur - cur <= 20);
       },
       onTracksUpdate: (audio, subs) => {
         setAudioTracks(audio);
@@ -413,9 +422,13 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       },
       onSubtitleCue: (text) => setSubtitleCue(text),
       onStatsUpdate: (s) => setStats(s),
-      onError: (msg) => setErrorMsg(msg),
+      onError: (msg) => {
+        logTv('player-error');
+        setErrorMsg(msg);
+      },
       onEnded: () => {
         if (item.kind !== 'live' && durationRef.current > 0) {
+          currentTimeRef.current = durationRef.current;
           onProgressSave(item, durationRef.current, durationRef.current);
         }
         if (item.nextEpisode) {
@@ -445,6 +458,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
+      clearTimeout(zapTimer.current);
       document.removeEventListener('visibilitychange', onVisibility);
       if (item.kind !== 'live' && currentTimeRef.current > 10 && durationRef.current > 30) {
         onProgressSave(item, currentTimeRef.current, durationRef.current);
@@ -465,16 +479,24 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const zapChannel = useCallback(
     (delta: number) => {
       if (item.kind !== 'live' || liveChannels.length < 2 || !onSwitchLiveChannel) return;
-      const idx = liveChannels.findIndex((c) => c.id === item.id);
+      const idx = zapIndex.current ?? liveChannels.findIndex((c) => c.id === item.id);
       if (idx < 0) return;
-      const nextIdx = (idx + delta + liveChannels.length) % liveChannels.length;
-      zappedSwitchRef.current = !osdVisible && drawer === 'none';
-      onSwitchLiveChannel(liveChannels[nextIdx]);
+      const nextIdx = (idx + (delta % liveChannels.length) + liveChannels.length) % liveChannels.length;
+      const next = liveChannels[nextIdx];
+      cancelZap();
+      if (!next || next.id === item.id) return;
+      zapIndex.current = nextIdx;
+      setZapPreview(next);
+      zapTimer.current = setTimeout(() => {
+        cancelZap();
+        zappedSwitchRef.current = !osdVisible && drawer === 'none';
+        onSwitchLiveChannel(next);
+      }, 160);
       if (osdVisible || drawer !== 'none') {
         revealOsd();
       }
     },
-    [item, liveChannels, onSwitchLiveChannel, osdVisible, drawer, revealOsd]
+    [item, liveChannels, onSwitchLiveChannel, osdVisible, drawer, revealOsd, cancelZap]
   );
 
   const cycleAspectRatio = useCallback(() => {
@@ -625,6 +647,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         drawer === 'none' && seekBarRef.current && activeEl === seekBarRef.current
       );
 
+      if (errorMsg && item.kind === 'live' && (action === 'UP' || action === 'DOWN')) {
+        zapChannel(action === 'UP' ? 1 : -1);
+        return;
+      }
+      if (errorMsg && action === 'ENTER' && errorBoxRef.current?.contains(activeEl)) {
+        activeEl?.click();
+        return;
+      }
+      if (errorMsg && (action === 'LEFT' || action === 'RIGHT')) {
+        moveSpatialFocus(action);
+        return;
+      }
       if (action === 'ENTER') {
         if (onSeekBar) {
           if (scrubSecRef.current !== null) {
@@ -651,7 +685,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
         // Standard Enter press (VOD or inside a drawer)
         revealOsd();
-        if (activeEl && activeEl.getAttribute('data-focusable') === 'true') {
+        if ((osdVisible || drawer !== 'none' || errorMsg) && activeEl?.closest('.player-root') && activeEl.getAttribute('data-focusable') === 'true') {
           activeEl.click();
         } else {
           engineRef.current?.togglePlayPause();
@@ -822,6 +856,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     drawer,
     osdVisible,
     item.kind,
+    errorMsg,
     liveChannels.length,
     onClose,
     revealOsd,
@@ -954,6 +989,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               fontWeight: 600,
             }}
           >
+            {item.kind === 'live' && !zapPreview && !zappingVisible && !osdVisible && (item.title + ' · ')}
             {bufferPercent > 0 && bufferPercent < 100
               ? `Yükleniyor... %${bufferPercent}`
               : 'Yükleniyor...'}
@@ -1021,7 +1057,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       )}
 
       {/* Player Toast Notification (e.g. Favorite toggled) */}
-      {toastMsg && (
+      {zapPreview && <div className="player-toast">{zapPreview.num} · {zapPreview.name}</div>}
+      {toastMsg && !zapPreview && (
         <div className="player-toast">
           <Heart
             size={17}
@@ -1033,7 +1070,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       )}
 
       {/* Live TV Compact Zapping Mini-Bar (Now & Next without dimming full screen) */}
-      {zappingVisible && !osdVisible && drawer === 'none' && item.kind === 'live' && (
+      {zappingVisible && !zapPreview && !osdVisible && drawer === 'none' && item.kind === 'live' && (
         <div className="zapping-bar">
           <SmartImage
             src={item.poster}
@@ -1607,14 +1644,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </button>
           </div>
 
-          <TvSearchInput
+          <CatalogFilterInput
             className="text-input"
             placeholder="Kanal adı veya numara ara..."
             value={channelFilter}
-            onChange={(val) => {
-              setChannelFilter(val);
-              setChannelLimit(250);
-            }}
+            onChange={changeChannelFilter}
           />
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

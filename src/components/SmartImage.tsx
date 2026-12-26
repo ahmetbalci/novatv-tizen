@@ -188,7 +188,7 @@ export const SmartImage: React.FC<SmartImageProps> = React.memo(({
   fallback,
 }) => {
   const [recoveredSrc, setRecoveredSrc] = useState('');
-  const [recoverAttempted, setRecoverAttempted] = useState(false);
+  const recoverAttempted = useRef(false);
   const [recovering, setRecovering] = useState(false);
   const fallbackRef = useRef<HTMLDivElement | null>(null);
   const recoverRef = useRef(onRecoverSrc);
@@ -205,18 +205,18 @@ export const SmartImage: React.FC<SmartImageProps> = React.memo(({
 
   useEffect(() => {
     setRecoveredSrc('');
-    setRecoverAttempted(false);
+    recoverAttempted.current = false;
     setRecovering(false);
     setIdx(0);
     setLoaded(false);
-  }, [src, secondarySrc, variant]);
+  }, [src, secondarySrc, variant, alt]);
 
   const exhausted = candidates.length === 0 || idx >= candidates.length;
 
   // When all initial URLs are empty/failed AND the fallback box enters the viewport,
   // automatically call onRecoverSrc (get_vod_info / get_series_info) to fetch the real poster!
   useEffect(() => {
-    if (!exhausted || !hasRecover || recoverAttempted) return;
+    if (!exhausted || !hasRecover || recoverAttempted.current) return;
     const node = fallbackRef.current;
     if (!node) return;
 
@@ -224,7 +224,8 @@ export const SmartImage: React.FC<SmartImageProps> = React.memo(({
     const triggerRecover = () => {
       const fn = recoverRef.current;
       if (!fn) return;
-      setRecoverAttempted(true);
+      if (cancelled || recoverAttempted.current) return;
+      recoverAttempted.current = true;
       setRecovering(true);
       fn()
         .then((found) => {
@@ -268,20 +269,20 @@ export const SmartImage: React.FC<SmartImageProps> = React.memo(({
       cancelled = true;
       observer.disconnect();
     };
-  }, [exhausted, hasRecover, recoverAttempted, src, alt]);
+  }, [exhausted, hasRecover, src, secondarySrc, variant, alt]);
 
   const handleFail = useCallback(
     (reason: string) => {
       if (idx + 1 < candidates.length) {
         setIdx((prev) => prev + 1);
       } else {
-        if (!hasRecover || recoverAttempted) {
+        if (!hasRecover || recoverAttempted.current) {
           recordFailure(alt, recoveredSrc || src || secondarySrc || '', reason);
         }
         setIdx(candidates.length);
       }
     },
-    [idx, candidates.length, hasRecover, recoverAttempted, alt, recoveredSrc, src, secondarySrc]
+    [idx, candidates.length, hasRecover, alt, recoveredSrc, src, secondarySrc]
   );
 
   if (exhausted) {

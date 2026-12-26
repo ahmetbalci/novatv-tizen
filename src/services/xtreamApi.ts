@@ -266,6 +266,8 @@ export async function loadCatalogForAccount(
   account: IptvAccount,
   useDevProxy: boolean
 ): Promise<CatalogBundle> {
+  vodDetails.clear(account);
+  seriesDetails.clear(account);
   if (account.type === 'demo') {
     return getDemoCatalog();
   }
@@ -491,7 +493,44 @@ export async function loadCatalogForAccount(
   throw new Error('Geçerli bir Xtream Codes veya M3U bağlantısı bulunamadı.');
 }
 
-export async function fetchVodDetail(
+// Reuse details across poster recovery, the phone and the TV. Entries are
+// scoped to the account object and discarded on refresh. Failed requests retry.
+function detailCache<T extends VodMovie | SeriesItem, R>(
+  request: (account: IptvAccount, item: T, proxy: boolean) => Promise<R>,
+  capacity: number,
+  usable: (result: R, item: T) => boolean
+) {
+  type Entry = { expires: number; promise: Promise<R> };
+  const byAccount = new WeakMap<IptvAccount, Map<string, Entry>>();
+  function fetch(account: IptvAccount, item: T, proxy: boolean): Promise<R> {
+    let entries = byAccount.get(account);
+    if (!entries) {
+      entries = new Map();
+      byAccount.set(account, entries);
+    }
+    const key = `${proxy}:${item.id}`;
+    const cached = entries.get(key);
+    if (cached && cached.expires > Date.now()) return cached.promise;
+    entries.delete(key);
+    if (entries.size >= capacity) entries.delete(entries.keys().next().value!);
+    const promise = request(account, item, proxy);
+    const entry = { expires: Date.now() + 10 * 60_000, promise };
+    entries.set(key, entry);
+    const discard = () => {
+      if (entries.get(key) === entry) entries.delete(key);
+    };
+    promise.then(result => { if (!usable(result, item)) discard(); }, discard);
+    return promise;
+  }
+  return { fetch, clear: (account: IptvAccount) => byAccount.delete(account) };
+}
+
+const vodDetails = detailCache(requestVodDetail, 80, (result, item) => result !== item);
+const seriesDetails = detailCache(requestSeriesDetail, 8, result => result.seasons.length > 0);
+export const fetchVodDetail = vodDetails.fetch;
+export const fetchSeriesDetail = seriesDetails.fetch;
+
+async function requestVodDetail(
   account: IptvAccount,
   movie: VodMovie,
   useDevProxy: boolean
@@ -543,7 +582,7 @@ export async function fetchVodDetail(
   }
 }
 
-export async function fetchSeriesDetail(
+async function requestSeriesDetail(
   account: IptvAccount,
   series: SeriesItem,
   useDevProxy: boolean

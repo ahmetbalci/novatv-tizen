@@ -41,6 +41,7 @@ import {
 import { isTizenRuntime, parseIptvInput } from './services/urlParser';
 import {
   clearLastMainFocus,
+  focusAndReveal,
   focusMainContent,
   getLastMainFocus,
   isVisibleFocusable,
@@ -51,7 +52,7 @@ import type { RemoteResult } from './remote/protocol';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
 import { LiveTvView } from './components/LiveTvView';
-import { MediaGridView } from './components/MediaGridView';
+import { MediaGridView, prepareMediaOrder } from './components/MediaGridView';
 import { DetailModal } from './components/DetailModal';
 import { ActorModal } from './components/ActorModal';
 import { FavoritesView } from './components/FavoritesView';
@@ -60,6 +61,21 @@ import { AccountsView } from './components/AccountsView';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
 import { ExitDialog } from './components/ExitDialog';
 import { clearFailedImageCache } from './components/SmartImage';
+import { searchCatalog } from './services/catalogSearch';
+import { logTv } from './services/tvDiagnostics';
+
+function similarItems<T extends VodMovie | SeriesItem>(items: T[], selected: T | null): T[] {
+  if (!selected) return [];
+  const same: T[] = [];
+  const fallback: T[] = [];
+  for (const item of items) {
+    if (item.id === selected.id) continue;
+    if (fallback.length < 10) fallback.push(item);
+    if (item.categoryId === selected.categoryId) same.push(item);
+    if (same.length === 10) break;
+  }
+  return same.length >= 4 ? same : fallback;
+}
 
 const EMPTY_CATALOG: CatalogBundle = {
   liveCategories: [],
@@ -91,6 +107,7 @@ export const App: React.FC = () => {
   );
   const [section, setSection] = useState<NavSection>('home');
   const [catalog, setCatalog] = useState<CatalogBundle>(EMPTY_CATALOG);
+  const [catalogOwner, setCatalogOwner] = useState<IptvAccount | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
@@ -115,6 +132,8 @@ export const App: React.FC = () => {
 
   const handleSelectSection = useCallback((next: NavSection) => {
     clearLastMainFocus();
+    const main = document.querySelector<HTMLElement>('.main-content');
+    if (main) main.scrollTop = 0;
     setSection(next);
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -128,6 +147,7 @@ export const App: React.FC = () => {
     [accounts, activeAccountId]
   );
 
+  const hasCatalog = !!activeAccount && catalogOwner === activeAccount;
   const favoriteKeys = useMemo(() => new Set(favorites.map((f) => f.key)), [favorites]);
 
   // Sync user lists when account changes
@@ -146,16 +166,28 @@ export const App: React.FC = () => {
     setLoadingCatalog(true);
     setCatalogError('');
 
+    const started = performance.now();
+    // Snapshot at request time. Updating the owner on success must not start a second request.
+    const refresh = hasCatalog;
+    logTv(refresh ? 'catalog-refresh' : 'catalog-start');
+    if (!refresh) {
+      setCatalog(EMPTY_CATALOG);
+      setCatalogOwner(null);
+      setLastSyncedAt(null);
+    }
     loadCatalogForAccount(activeAccount, playerSettings.useDevProxy)
       .then((bundle) => {
         if (!cancelled) {
+          logTv('catalog-ready', started);
+          setCatalogOwner(activeAccount);
           setCatalog(bundle);
           setLastSyncedAt(Date.now());
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setCatalog(EMPTY_CATALOG);
+          logTv(refresh ? 'refresh-failed' : 'catalog-error', started);
+          // A failed background refresh must not replace a working catalog.
           setCatalogError(
             err instanceof Error ? err.message : 'IPTV sunucusuna bağlanırken hata oluştu.'
           );
@@ -170,40 +202,75 @@ export const App: React.FC = () => {
     };
   }, [activeAccount, playerSettings.useDevProxy, reloadTick]);
 
-  // Auto-refresh catalog when returning to TV app after >30 min in background
+  useEffect(() => {
+    if (catalog !== EMPTY_CATALOG) return prepareMediaOrder(catalog.vodMovies, catalog.seriesList);
+  }, [catalog]);
+
+  // A long movie is not time spent in the background.
+  const hiddenAt = useRef<number | null>(null);
   useEffect(() => {
     const onVisibility = () => {
-      if (!document.hidden && lastSyncedAt && Date.now() - lastSyncedAt > 30 * 60 * 1000) {
+      if (document.hidden) {
+        hiddenAt.current = activePlayerItem ? null : Date.now();
+        return;
+      }
+      const since = hiddenAt.current;
+      hiddenAt.current = null;
+      if (since && Date.now() - since > 30 * 60 * 1000 && !activePlayerItem && !loadingCatalog) {
         clearFailedImageCache();
         setReloadTick((t) => t + 1);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [lastSyncedAt]);
+  }, [activePlayerItem, loadingCatalog]);
 
   const handleManualRefresh = useCallback(() => {
     clearFailedImageCache();
     setReloadTick((t) => t + 1);
   }, []);
 
+  const closingAt = useRef<number | null>(null);
+  const progressDirty = useRef(false);
+  const closeActor = useCallback(() => setSelectedActor(null), []);
   const closePlayer = useCallback(() => {
+    closingAt.current = performance.now();
+    logTv('player-close');
     setActivePlayerItem(null);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const target = isVisibleFocusable(focusBeforePlayerRef.current)
-          ? focusBeforePlayerRef.current
-          : isVisibleFocusable(getLastMainFocus())
-            ? getLastMainFocus()
-            : null;
-        if (target) {
-          target.focus({ preventScroll: true });
-        } else {
-          focusMainContent();
-        }
-      });
-    });
   }, []);
+
+  // Player cleanup writes the final position before this effect. Refresh the
+  // lists once, then reveal the original button even if its rail was reordered.
+  useEffect(() => {
+    if (activePlayerItem || closingAt.current === null) return;
+    const started = closingAt.current;
+    if (progressDirty.current && activeAccount) {
+      progressDirty.current = false;
+      const map = loadAllProgressMap(activeAccount.id);
+      setProgressMap(map);
+      setContinueWatching(Object.values(map).filter(p => !p.completed && p.position >= 10)
+        .sort((a, b) => b.updatedAt - a.updatedAt));
+    }
+    const frame = requestAnimationFrame(() => {
+      closingAt.current = null;
+      const modal = document.querySelector<HTMLElement>('[data-focus-scope="modal"]');
+      const target = focusBeforePlayerRef.current;
+      focusBeforePlayerRef.current = null;
+      if (isVisibleFocusable(target, modal || document.body)) {
+        focusAndReveal(target);
+      } else {
+        logTv('focus-fallback');
+        const fallback = modal?.querySelector<HTMLElement>('.btn-primary') ||
+          modal?.querySelector<HTMLElement>('[data-focusable="true"]');
+        const last = getLastMainFocus();
+        if (fallback) focusAndReveal(fallback);
+        else if (isVisibleFocusable(last)) focusAndReveal(last);
+        else focusMainContent();
+      }
+      logTv('player-return', started);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activePlayerItem, activeAccount]);
 
   const handleBack = useCallback(() => {
     if (exitOpen) {
@@ -234,15 +301,12 @@ export const App: React.FC = () => {
 
   const startPlaying = useCallback(
     (item: PlayableItem) => {
-      const cur = document.activeElement as HTMLElement | null;
-      if (cur && cur.closest('.main-content') && !cur.closest('[data-focus-scope]')) {
-        focusBeforePlayerRef.current = cur;
-      } else {
-        focusBeforePlayerRef.current = getLastMainFocus();
+      if (!document.querySelector('.player-root')) {
+        const cur = document.activeElement as HTMLElement | null;
+        focusBeforePlayerRef.current = isVisibleFocusable(cur) ? cur : getLastMainFocus();
       }
+      logTv('player-open');
       setSelectedActor(null);
-      setDetailMovie(null);
-      setDetailSeries(null);
       setActivePlayerItem(item);
       if (activeAccount) {
         setWatchHistory(pushWatchHistory(activeAccount.id, item));
@@ -280,9 +344,8 @@ export const App: React.FC = () => {
   const handleProgressSave = useCallback(
     (item: PlayableItem, position: number, duration: number) => {
       if (!activeAccount) return;
-      const updated = saveWatchProgress(activeAccount.id, item, position, duration);
-      setContinueWatching(updated);
-      setProgressMap(loadAllProgressMap(activeAccount.id));
+      saveWatchProgress(activeAccount.id, item, position, duration);
+      progressDirty.current = true;
     },
     [activeAccount]
   );
@@ -294,6 +357,13 @@ export const App: React.FC = () => {
     },
     [activeAccount]
   );
+
+  const toggleLiveFavorite = useCallback((ch: LiveChannel) => {
+    handleToggleFavoriteItem({
+      key: `live:${ch.id}`, kind: 'live', id: ch.id, title: ch.name,
+      poster: ch.streamIcon, categoryId: ch.categoryId, addedAt: Date.now(), live: ch,
+    });
+  }, [handleToggleFavoriteItem]);
 
   const handleSelectAccount = (id: string) => {
     setActiveAccountId(id);
@@ -321,14 +391,15 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    remoteClient.setReady(!loadingCatalog && !catalogError);
-  }, [loadingCatalog, catalogError]);
+    remoteClient.setReady(hasCatalog);
+  }, [hasCatalog]);
 
   // Handle commands sent from the paired Android phone remote (search, open, episode, M3U, text)
   useEffect(() => {
+    let cancelSearch: (() => void) | undefined;
     remoteClient.onCommand = (cmd) => {
       if (cmd.t === 'stop') {
-        setActivePlayerItem(null);
+        if (document.querySelector('.player-root')) closePlayer();
         return;
       }
 
@@ -376,53 +447,27 @@ export const App: React.FC = () => {
       }
 
       if (cmd.t === 'search') {
-        const q = cmd.q.trim().toLocaleLowerCase('tr-TR');
-        const items: RemoteResult[] = [];
-        if (q.length >= 2) {
-          if (cmd.kind === 'all' || cmd.kind === 'movie') {
-            for (const m of catalog.vodMovies) {
-              if (m.name.toLocaleLowerCase('tr-TR').includes(q)) {
-                items.push({
-                  id: m.id,
-                  kind: 'movie',
-                  name: m.name,
-                  sub: m.year || m.categoryName || 'Film',
-                  poster: m.streamIcon,
-                });
-                if (items.length >= 40) break;
-              }
-            }
+        cancelSearch?.();
+        const all = cmd.kind === 'all';
+        cancelSearch = searchCatalog(catalog, cmd.q, ({ movies, series, live }) => {
+          const items: RemoteResult[] = [];
+          for (const m of movies) {
+            items.push({ id: m.id, kind: 'movie', name: m.name, sub: m.year || m.categoryName || 'Film', poster: m.streamIcon });
           }
-          if (cmd.kind === 'all' || cmd.kind === 'series') {
-            for (const s of catalog.seriesList) {
-              if (s.name.toLocaleLowerCase('tr-TR').includes(q)) {
-                items.push({
-                  id: s.id,
-                  kind: 'series',
-                  name: s.name,
-                  sub: s.year || s.categoryName || 'Dizi',
-                  poster: s.cover,
-                });
-                if (items.length >= 70) break;
-              }
-            }
+          for (const s of series) {
+            if (items.length >= 70) break;
+            items.push({ id: s.id, kind: 'series', name: s.name, sub: s.year || s.categoryName || 'Dizi', poster: s.cover });
           }
-          if (cmd.kind === 'all' || cmd.kind === 'live') {
-            for (const c of catalog.liveChannels) {
-              if (c.name.toLocaleLowerCase('tr-TR').includes(q)) {
-                items.push({
-                  id: c.id,
-                  kind: 'live',
-                  name: c.name,
-                  sub: c.categoryName || 'Canlı TV',
-                  poster: c.streamIcon,
-                });
-                if (items.length >= 100) break;
-              }
-            }
+          for (const c of live) {
+            if (items.length >= 100) break;
+            items.push({ id: c.id, kind: 'live', name: c.name, sub: c.categoryName || 'Canlı TV', poster: c.streamIcon });
           }
-        }
-        remoteClient.send({ t: 'results', q: cmd.q, kind: cmd.kind, items });
+          remoteClient.send({ t: 'results', q: cmd.q, kind: cmd.kind, items });
+        }, {
+          movies: all || cmd.kind === 'movie' ? 40 : 0,
+          series: all || cmd.kind === 'series' ? 70 : 0,
+          live: all || cmd.kind === 'live' ? 100 : 0,
+        });
         return;
       }
 
@@ -536,6 +581,7 @@ export const App: React.FC = () => {
       }
     };
     return () => {
+      cancelSearch?.();
       remoteClient.onCommand = null;
     };
   }, [
@@ -543,6 +589,7 @@ export const App: React.FC = () => {
     catalog,
     progressMap,
     playerSettings.useDevProxy,
+    closePlayer,
     handleAddAccount,
     handlePlayLive,
     startPlaying,
@@ -574,23 +621,10 @@ export const App: React.FC = () => {
       ? favoriteKeys.has(`series:${detailSeries.id}`)
       : false;
 
-  const similarMovies = useMemo(() => {
-    if (!detailMovie) return [];
-    const sameCat = catalog.vodMovies.filter(
-      (m) => m.id !== detailMovie.id && m.categoryId === detailMovie.categoryId
-    );
-    const pool = sameCat.length >= 4 ? sameCat : catalog.vodMovies.filter((m) => m.id !== detailMovie.id);
-    return pool.slice(0, 10);
-  }, [detailMovie, catalog.vodMovies]);
-
-  const similarSeries = useMemo(() => {
-    if (!detailSeries) return [];
-    const sameCat = catalog.seriesList.filter(
-      (s) => s.id !== detailSeries.id && s.categoryId === detailSeries.categoryId
-    );
-    const pool = sameCat.length >= 4 ? sameCat : catalog.seriesList.filter((s) => s.id !== detailSeries.id);
-    return pool.slice(0, 10);
-  }, [detailSeries, catalog.seriesList]);
+  const similarMovies = useMemo(() =>
+    similarItems(catalog.vodMovies, detailMovie), [detailMovie, catalog.vodMovies]);
+  const similarSeries = useMemo(() =>
+    similarItems(catalog.seriesList, detailSeries), [detailSeries, catalog.seriesList]);
 
   const playerFavKey = activePlayerItem
     ? activePlayerItem.kind === 'series' && activePlayerItem.seriesId
@@ -686,13 +720,15 @@ export const App: React.FC = () => {
 
   return (
     <>
-      <div className="app-shell" style={activePlayerItem ? { display: 'none' } : undefined}>
-        <TvLiveClock />
-        <Sidebar
-          active={section}
-          accountName={activeAccount?.name || 'NovaTV'}
-          onSelect={handleSelectSection}
-        />
+      <div className={activePlayerItem ? 'browse-layer playing' : 'browse-layer'}
+        {...(activePlayerItem ? { inert: '' } : {})}>
+        <div className="app-shell">
+          <TvLiveClock />
+          <Sidebar
+            active={section}
+            accountName={activeAccount?.name || 'NovaTV'}
+            onSelect={handleSelectSection}
+          />
 
           <main className="main-content">
             {activeAccount?.type === 'demo' && section === 'home' && (
@@ -712,7 +748,7 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {loadingCatalog && section !== 'accounts' ? (
+            {!hasCatalog && !catalogError && section !== 'accounts' ? (
               <div
                 style={{
                   height: '100%',
@@ -731,7 +767,7 @@ export const App: React.FC = () => {
                   Canlı TV, Filmler ve Diziler senkronize ediliyor
                 </div>
               </div>
-            ) : catalogError && section !== 'accounts' ? (
+            ) : !hasCatalog && catalogError && section !== 'accounts' ? (
               <div
                 style={{
                   height: '100%',
@@ -795,18 +831,7 @@ export const App: React.FC = () => {
                     channels={catalog.liveChannels}
                     favoriteKeys={favoriteKeys}
                     onPlayChannel={handlePlayLive}
-                    onToggleFavorite={(ch) =>
-                      handleToggleFavoriteItem({
-                        key: `live:${ch.id}`,
-                        kind: 'live',
-                        id: ch.id,
-                        title: ch.name,
-                        poster: ch.streamIcon,
-                        categoryId: ch.categoryId,
-                        addedAt: Date.now(),
-                        live: ch,
-                      })
-                    }
+                    onToggleFavorite={toggleLiveFavorite}
                   />
                 )}
 
@@ -868,6 +893,7 @@ export const App: React.FC = () => {
                     authInfo={catalog.authInfo}
                     sourceMode={catalog.sourceMode}
                     isRefreshing={loadingCatalog}
+                    refreshFailed={!!catalogError}
                     lastSyncedAt={lastSyncedAt}
                     catalogCounts={{
                       live: catalog.liveChannels.length,
@@ -889,59 +915,62 @@ export const App: React.FC = () => {
           </main>
         </div>
 
-      {/* Detail Modal */}
-      {(detailMovie || detailSeries) && !activePlayerItem && activeAccount && (
-        <DetailModal
-          account={activeAccount}
-          useDevProxy={playerSettings.useDevProxy}
-          movie={detailMovie}
-          series={detailSeries}
-          similarMovies={similarMovies}
-          similarSeries={similarSeries}
-          progressMap={progressMap}
-          isFavorite={modalFavoriteActive}
-          onToggleFavorite={handleModalToggleFavorite}
-          onSelectActor={setSelectedActor}
-          onSelectSimilarMovie={(m) => {
-            setDetailSeries(null);
-            setDetailMovie(m);
-          }}
-          onSelectSimilarSeries={(s) => {
-            setDetailMovie(null);
-            setDetailSeries(s);
-          }}
-          onPlay={startPlaying}
-          onClose={() => {
-            setSelectedActor(null);
-            setDetailMovie(null);
-            setDetailSeries(null);
-          }}
-        />
-      )}
+        {/* Detail Modal */}
+        {(detailMovie || detailSeries) && activeAccount && (
+          <DetailModal
+            account={activeAccount}
+            useDevProxy={playerSettings.useDevProxy}
+            movie={detailMovie}
+            series={detailSeries}
+            similarMovies={similarMovies}
+            similarSeries={similarSeries}
+            progressMap={progressMap}
+            isFavorite={modalFavoriteActive}
+            onToggleFavorite={handleModalToggleFavorite}
+            onSelectActor={setSelectedActor}
+            onSelectSimilarMovie={(m) => {
+              setDetailSeries(null);
+              setDetailMovie(m);
+            }}
+            onSelectSimilarSeries={(s) => {
+              setDetailMovie(null);
+              setDetailSeries(s);
+            }}
+            onPlay={startPlaying}
+            onClose={() => {
+              setSelectedActor(null);
+              setDetailMovie(null);
+              setDetailSeries(null);
+            }}
+          />
+        )}
 
-      {/* Actor Filmography Modal (shows all movies & series in user's IPTV catalog!) */}
-      {selectedActor && !activePlayerItem && activeAccount && (
-        <ActorModal
-          actorName={selectedActor}
-          account={activeAccount}
-          useDevProxy={playerSettings.useDevProxy}
-          catalog={catalog}
-          onSelectMovie={(m) => {
-            setSelectedActor(null);
-            setDetailSeries(null);
-            setDetailMovie(m);
-          }}
-          onSelectSeries={(s) => {
-            setSelectedActor(null);
-            setDetailMovie(null);
-            setDetailSeries(s);
-          }}
-          onClose={() => setSelectedActor(null)}
-        />
-      )}
+        {/* Actor Filmography Modal (shows all movies & series in user's IPTV catalog!) */}
+        {selectedActor && !activePlayerItem && activeAccount && (
+          <ActorModal
+            key={selectedActor}
+            actorName={selectedActor}
+            account={activeAccount}
+            useDevProxy={playerSettings.useDevProxy}
+            catalog={catalog}
+            onSelectMovie={(m) => {
+              setSelectedActor(null);
+              setDetailSeries(null);
+              setDetailMovie(m);
+            }}
+            onSelectSeries={(s) => {
+              setSelectedActor(null);
+              setDetailMovie(null);
+              setDetailSeries(s);
+            }}
+            onClose={closeActor}
+          />
+        )}
 
-      {/* Tizen Home Exit Confirmation Dialog */}
-      {exitOpen && !activePlayerItem && <ExitDialog onCancel={() => setExitOpen(false)} />}
+        {/* Tizen Home Exit Confirmation Dialog */}
+        {exitOpen && !activePlayerItem && <ExitDialog onCancel={() => setExitOpen(false)} />}
+
+      </div>
 
       {/* Fullscreen Video Player */}
       {activePlayerItem && (
@@ -956,7 +985,7 @@ export const App: React.FC = () => {
           onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
           onProgressSave={handleProgressSave}
           onSwitchLiveChannel={(ch) => handlePlayLive(ch, activeLiveList)}
-          onPlayNextEpisode={(next) => startPlaying(next)}
+          onPlayNextEpisode={startPlaying}
           onClose={closePlayer}
         />
       )}

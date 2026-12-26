@@ -1,3 +1,5 @@
+import { logTv } from '../services/tvDiagnostics';
+import { focusAndReveal } from '../hooks/useRemoteControl';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Heart, Play, RotateCcw, Sparkles, Star, Users, X } from 'lucide-react';
 import type {
@@ -109,6 +111,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [seriesDetail, setSeriesDetail] = useState<SeriesDetail | null>(null);
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [loading, setLoading] = useState(true);
+  const [slow, setSlow] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const modalCardRef = useRef<HTMLDivElement | null>(null);
 
   // Preserve & restore exact triggering card focus when DetailModal closes
@@ -128,8 +133,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       cancelAnimationFrame(raf);
       if (previouslyFocused && previouslyFocused.isConnected) {
         requestAnimationFrame(() => {
-          if (previouslyFocused.isConnected) {
-            previouslyFocused.focus({ preventScroll: true });
+          if (previouslyFocused.isConnected && !document.querySelector('[data-focus-scope]')) {
+            focusAndReveal(previouslyFocused);
           }
         });
       }
@@ -150,6 +155,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setSlow(false);
+    setFailed(false);
+    const timer = setTimeout(() => { if (!cancelled) setSlow(true); }, 350);
     if (modalCardRef.current) modalCardRef.current.scrollTop = 0;
     if (movie) {
       setMovieInfo(movie);
@@ -164,11 +172,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             }
           }
         })
+        .catch(() => {
+          if (!cancelled) {
+            logTv('detail-error');
+            setFailed(true);
+          }
+        })
         .finally(() => {
+          clearTimeout(timer);
           if (!cancelled) setLoading(false);
         });
     } else if (series) {
       setMovieInfo(null);
+      setSeriesDetail(null);
       fetchSeriesDetail(account, series, useDevProxy)
         .then((detail) => {
           if (!cancelled) {
@@ -207,14 +223,22 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             }
           }
         })
+        .catch(() => {
+          if (!cancelled) {
+            logTv('detail-error');
+            setFailed(true);
+          }
+        })
         .finally(() => {
+          clearTimeout(timer);
           if (!cancelled) setLoading(false);
         });
     }
     return () => {
+      clearTimeout(timer);
       cancelled = true;
     };
-  }, [account, movie, series, useDevProxy]);
+  }, [account, movie, series, useDevProxy, retry]);
 
   const title = movieInfo?.name || seriesDetail?.info.name || series?.name || '';
   const backdrop =
@@ -473,7 +497,6 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     type="button"
                     data-focusable="true"
                     className="btn btn-primary"
-                    autoFocus
                     onClick={() => handlePlayMovie(false)}
                   >
                     <Play size={18} fill="currentColor" />
@@ -499,7 +522,6 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   type="button"
                   data-focusable="true"
                   className="btn btn-primary"
-                  autoFocus
                   onClick={() =>
                     onPlay(
                       buildEpisodePlayable(
@@ -549,10 +571,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             </div>
           )}
 
-          {loading && (
+          {failed && (
+            <button type="button" className="btn btn-ghost" data-focusable="true" onClick={() => setRetry(n => n + 1)}>
+              Detaylar alınamadı. Tekrar dene
+            </button>
+          )}
+          {loading && slow && series && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: 20 }}>
               <div className="spinner" />
-              <span style={{ color: 'var(--text-secondary)' }}>İçerik detayları yükleniyor...</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Bölümler alınıyor…</span>
             </div>
           )}
 

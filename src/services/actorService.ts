@@ -525,11 +525,27 @@ interface CatalogSearchIndex {
   seriesCastNorm: Array<{ item: SeriesItem; castNorm: string }>;
 }
 
-const catalogIndexCache = new WeakMap<CatalogBundle, CatalogSearchIndex>();
+const catalogIndexCache = new WeakMap<CatalogBundle, Promise<CatalogSearchIndex>>();
 
-function getCatalogIndex(catalog: CatalogBundle): CatalogSearchIndex {
+function getCatalogIndex(catalog: CatalogBundle): Promise<CatalogSearchIndex> {
   let idx = catalogIndexCache.get(catalog);
-  if (idx) return idx;
+  if (!idx) {
+    idx = buildCatalogIndex(catalog).catch((error) => {
+      catalogIndexCache.delete(catalog);
+      throw error;
+    });
+    catalogIndexCache.set(catalog, idx);
+  }
+  return idx;
+}
+
+async function buildCatalogIndex(catalog: CatalogBundle): Promise<CatalogSearchIndex> {
+  // Share the build across actor requests and yield to remote key events.
+  let deadline = performance.now() + 5;
+  const yieldToUI = async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    deadline = performance.now() + 5;
+  };
 
   const moviesByTitle = new Map<string, VodMovie[]>();
   const moviesByTmdb = new Map<string, VodMovie[]>();
@@ -548,6 +564,7 @@ function getCatalogIndex(catalog: CatalogBundle): CatalogSearchIndex {
   };
 
   for (const m of catalog.vodMovies) {
+    if (performance.now() >= deadline) await yieldToUI();
     if (m.tmdbId) pushMap(moviesByTmdb, m.tmdbId, m);
     for (const v of extractTitleVariants(m.name)) {
       pushMap(moviesByTitle, v, m);
@@ -555,6 +572,7 @@ function getCatalogIndex(catalog: CatalogBundle): CatalogSearchIndex {
   }
 
   for (const s of catalog.seriesList) {
+    if (performance.now() >= deadline) await yieldToUI();
     if (s.tmdbId) pushMap(seriesByTmdb, s.tmdbId, s);
     for (const v of extractTitleVariants(s.name)) {
       pushMap(seriesByTitle, v, s);
@@ -564,9 +582,7 @@ function getCatalogIndex(catalog: CatalogBundle): CatalogSearchIndex {
     }
   }
 
-  idx = { moviesByTitle, moviesByTmdb, seriesByTitle, seriesByTmdb, seriesCastNorm };
-  catalogIndexCache.set(catalog, idx);
-  return idx;
+  return { moviesByTitle, moviesByTmdb, seriesByTitle, seriesByTmdb, seriesCastNorm };
 }
 
 function yearCompatible(creditYear: string, itemYear?: string, strict = false): boolean {
@@ -581,14 +597,14 @@ function yearCompatible(creditYear: string, itemYear?: string, strict = false): 
  * Matches an actor's name + Wikidata filmography against ALL movies & series in the IPTV catalog
  * in <2 milliseconds via pre-indexed title & TMDB lookup maps.
  */
-export function matchActorInCatalog(
+export async function matchActorInCatalog(
   actorName: string,
   catalog: CatalogBundle,
   profile?: ActorProfile | null
-): ActorCatalogMatches {
+): Promise<ActorCatalogMatches> {
   const actorKey = normalizePersonKey(actorName);
   const castCache = loadCastCache();
-  const idx = getCatalogIndex(catalog);
+  const idx = await getCatalogIndex(catalog);
 
   const movies: VodMovie[] = [];
   const seenMovieIds = new Set<string>();

@@ -1,3 +1,4 @@
+import { SEARCH_DELAY } from '../services/catalogSearch';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Delete, Search, Space, Trash2, X } from 'lucide-react';
 import { isTizenRuntime } from '../services/urlParser';
@@ -151,7 +152,7 @@ interface TvDockedKeyboardProps {
 
 /**
  * Non-blocking compact mini-keyboard docked cleanly at the bottom edge of the screen.
- * Keeps the entire movie/series/channel grid ABOVE 100% visible & updating live on every keypress!
+ * Catalog fields keep their draft here so typing does not rebuild the list.
  */
 export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
   label,
@@ -227,6 +228,7 @@ export const TvDockedKeyboard: React.FC<TvDockedKeyboardProps> = ({
 };
 
 interface TvSearchInputProps {
+  onDone?: () => void;
   value: string;
   placeholder: string;
   className?: string;
@@ -243,6 +245,7 @@ export const TvSearchInput: React.FC<TvSearchInputProps> = ({
   value,
   placeholder,
   className = 'search-input',
+  onDone,
   urlMode = false,
   onChange,
 }) => {
@@ -295,9 +298,31 @@ export const TvSearchInput: React.FC<TvSearchInputProps> = ({
           placeholder={placeholder}
           urlMode={urlMode}
           onChange={onChange}
-          onClose={() => setOpen(false)}
+          onClose={() => { setOpen(false); onDone?.(); }}
         />
       )}
     </>
   );
 };
+
+// Only catalog filters defer edits. Account, URL and pairing fields stay synchronous.
+export function CatalogFilterInput({ value, onChange, ...props }: TvSearchInputProps) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  useEffect(() => {
+    if (draft === value) return;
+    const id = setTimeout(() => onChange(draft), SEARCH_DELAY);
+    return () => clearTimeout(id);
+  }, [draft, value, onChange]);
+  return (
+    <TvSearchInput
+      {...props}
+      value={draft}
+      onChange={next => {
+        setDraft(next);
+        if (!next) onChange('');
+      }}
+      onDone={() => { if (draft !== value) onChange(draft); }}
+    />
+  );
+}

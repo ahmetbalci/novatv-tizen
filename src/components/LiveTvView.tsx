@@ -1,10 +1,11 @@
+import { CategoryList } from './CategoryList';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Play, Tv } from 'lucide-react';
 import type { Category, EpgEntry, IptvAccount, LiveChannel } from '../types/iptv';
 import { fetchShortEpg } from '../services/xtreamApi';
 import { mapKeyEventToAction } from '../hooks/useRemoteControl';
 import { ChannelBadgeFallback, SmartImage } from './SmartImage';
-import { TvSearchInput } from './TvKeyboard';
+import { CatalogFilterInput } from './TvKeyboard';
 
 interface LiveTvViewProps {
   account: IptvAccount;
@@ -62,7 +63,7 @@ const ChannelRowButton = React.memo<{
   </button>
 ));
 
-export const LiveTvView: React.FC<LiveTvViewProps> = ({
+export const LiveTvView = React.memo(({
   account,
   useDevProxy,
   categories,
@@ -70,7 +71,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   favoriteKeys,
   onPlayChannel,
   onToggleFavorite,
-}) => {
+}: LiveTvViewProps) => {
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
   const [selectedChannel, setSelectedChannel] = useState<LiveChannel | null>(channels[0] || null);
@@ -79,8 +80,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [epgLoading, setEpgLoading] = useState(false);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
 
+  const favoriteCount = useMemo(() =>
+    channels.reduce((n, c) => n + Number(favoriteKeys.has(`live:${c.id}`)), 0), [channels, favoriteKeys]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    if (selectedCat === 'ALL' && !q) return channels;
     return channels.filter((ch) => {
       if (selectedCat === 'FAV') {
         if (!favoriteKeys.has(`live:${ch.id}`)) return false;
@@ -100,8 +105,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   }, [selectedCat, query]);
 
   useEffect(() => {
-    if (!selectedChannel && filtered.length > 0) {
-      setSelectedChannel(filtered[0]);
+    if (!selectedChannel || !filtered.includes(selectedChannel)) {
+      setSelectedChannel(filtered[0] || null);
     }
   }, [filtered, selectedChannel]);
 
@@ -200,7 +205,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             ({filtered.length} kanal)
           </span>
         </h1>
-        <TvSearchInput
+        <CatalogFilterInput
           value={query}
           placeholder="Kanal adı veya numara ara..."
           onChange={setQuery}
@@ -211,39 +216,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         {/* Column 1: Categories */}
         <div className="panel-box">
           <div className="panel-header">Kategoriler</div>
-          <div className="panel-scroll">
-            <button
-              type="button"
-              data-focusable="true"
-              className={`cat-item ${selectedCat === 'ALL' ? 'active' : ''}`}
-              onClick={() => setSelectedCat('ALL')}
-            >
-              <span>Tüm Kanallar</span>
-              <span>{channels.length}</span>
-            </button>
-            <button
-              type="button"
-              data-focusable="true"
-              className={`cat-item ${selectedCat === 'FAV' ? 'active' : ''}`}
-              onClick={() => setSelectedCat('FAV')}
-            >
-              <span>★ Favori Kanallar</span>
-              <span>{channels.filter((c) => favoriteKeys.has(`live:${c.id}`)).length}</span>
-            </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                data-focusable="true"
-                className={`cat-item ${selectedCat === cat.id ? 'active' : ''}`}
-                onClick={() => setSelectedCat(cat.id)}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {cat.name}
-                </span>
-              </button>
-            ))}
-          </div>
+          <CategoryList
+            categories={categories}
+            selected={selectedCat}
+            onSelect={setSelectedCat}
+            total={channels.length}
+            favorites={favoriteCount}
+          />
         </div>
 
         {/* Column 2: Channels (Paged for locked 60fps performance) */}
@@ -452,4 +431,4 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       </div>
     </div>
   );
-};
+});

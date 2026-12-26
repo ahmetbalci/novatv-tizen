@@ -24,6 +24,7 @@ interface AccountsViewProps {
   authInfo?: XtreamAuthInfo;
   sourceMode?: 'xtream' | 'm3u' | 'demo';
   isRefreshing: boolean;
+  refreshFailed: boolean;
   lastSyncedAt: number | null;
   catalogCounts: { live: number; movies: number; series: number };
   playerSettings: PlayerSettings;
@@ -53,6 +54,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   authInfo,
   sourceMode,
   isRefreshing,
+  refreshFailed,
   lastSyncedAt,
   catalogCounts,
   playerSettings,
@@ -167,6 +169,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
             {isRefreshing
               ? 'IPTV sunucusundan yeni kanallar, filmler ve diziler çekiliyor...'
+              : refreshFailed
+                ? lastSyncedAt ? 'Güncelleme başarısız. Son geçerli liste kullanılıyor.' : 'Liste alınamadı. Tekrar deneyin.'
               : lastSyncedAt
                 ? `Son güncelleme: ${new Date(lastSyncedAt).toLocaleTimeString('tr-TR', {
                     hour: '2-digit',

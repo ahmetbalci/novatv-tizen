@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Clapperboard, Film, User, X } from 'lucide-react';
 import type { CatalogBundle, IptvAccount, SeriesItem, VodMovie } from '../types/iptv';
 import {
@@ -7,6 +7,7 @@ import {
   getCachedActorPortrait,
   matchActorInCatalog,
   type ActorProfile,
+  type ActorCatalogMatches,
 } from '../services/actorService';
 import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
 import { SmartImage } from './SmartImage';
@@ -32,7 +33,10 @@ export const ActorModal: React.FC<ActorModalProps> = ({
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [profile, setProfile] = useState<ActorProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [matching, setMatching] = useState(true);
+  const [matches, setMatches] = useState<ActorCatalogMatches>({ movies: [], series: [] });
+  const loading = profileLoading || matching;
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   // Preserve & restore exact triggering actor card focus inside DetailModal when closing
@@ -67,24 +71,30 @@ export const ActorModal: React.FC<ActorModalProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    setProfileLoading(true);
     setAvatarFailed(false);
     fetchActorProfile(actorName)
       .then((res) => {
         if (!cancelled) setProfile(res);
       })
+      .catch(() => { if (!cancelled) setProfile(null); })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setProfileLoading(false);
       });
     return () => {
       cancelled = true;
     };
   }, [actorName]);
 
-  const matches = useMemo(
-    () => matchActorInCatalog(actorName, catalog, profile),
-    [actorName, catalog, profile]
-  );
+  useEffect(() => {
+    let cancelled = false;
+    setMatching(true);
+    matchActorInCatalog(actorName, catalog, profile)
+      .then((result) => { if (!cancelled) setMatches(result); })
+      .catch(() => { if (!cancelled) setMatches({ movies: [], series: [] }); })
+      .finally(() => { if (!cancelled) setMatching(false); });
+    return () => { cancelled = true; };
+  }, [actorName, catalog, profile]);
 
   // Once results arrive, move focus onto first movie/series card if still on close button
   useEffect(() => {

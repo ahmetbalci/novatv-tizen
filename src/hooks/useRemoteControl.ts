@@ -1,3 +1,4 @@
+import { logTv } from '../services/tvDiagnostics';
 import { useEffect } from 'react';
 
 export type RemoteAction =
@@ -153,6 +154,7 @@ interface CandidateRect {
   cy: number;
 }
 
+let lastGridCard: HTMLElement | null = null;
 let lastMainFocus: HTMLElement | null = null;
 
 export function getLastMainFocus(): HTMLElement | null {
@@ -160,7 +162,9 @@ export function getLastMainFocus(): HTMLElement | null {
 }
 
 export function clearLastMainFocus(): void {
+  lastGridCard = null;
   lastMainFocus = null;
+  verticalOrigin = null;
 }
 
 export function isVisibleFocusable(el: HTMLElement | null, root: HTMLElement = document.body): el is HTMLElement {
@@ -169,7 +173,52 @@ export function isVisibleFocusable(el: HTMLElement | null, root: HTMLElement = d
   return el.offsetWidth > 0 || el.offsetHeight > 0;
 }
 
-function focusElementInstant(el: HTMLElement): void {
+// Some Tizen builds ignore scroll-margin in scrollIntoView. Measure the
+// unscaled card against both scrollports, reserving space for the focus ring.
+let verticalOrigin: { last: HTMLElement; x: number } | null = null;
+const scrollFrames = new WeakMap<HTMLElement, number>();
+
+function scrollToCard(box: HTMLElement, axis: 'scrollTop' | 'scrollLeft', delta: number, animate: boolean) {
+  const frame = scrollFrames.get(box);
+  if (frame !== undefined) cancelAnimationFrame(frame);
+  scrollFrames.delete(box);
+  if (Math.abs(delta) < 1) return;
+  const from = box[axis];
+  if (!animate || frame !== undefined || Math.abs(delta) > 650 ||
+      document.body.classList.contains('legacy-tv') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    box[axis] = from + delta;
+    return;
+  }
+  const start = performance.now();
+  const step = () => {
+    const t = Math.min(1, (performance.now() - start) / 130);
+    box[axis] = from + delta * (1 - (1 - t) ** 3);
+    if (t < 1) scrollFrames.set(box, requestAnimationFrame(step));
+    else scrollFrames.delete(box);
+  };
+  scrollFrames.set(box, requestAnimationFrame(step));
+}
+
+export function focusAndReveal(el: HTMLElement, animate = false): void {
+  const main = el.closest<HTMLElement>('.main-content');
+  const rail = el.closest<HTMLElement>('.rail-row');
+  if (main && (rail || el.closest('.poster-grid'))) {
+    const rect = el.getBoundingClientRect();
+    const bounds = main.getBoundingClientRect();
+    const row = rail?.getBoundingClientRect();
+    const top = rect.top - bounds.top - 36;
+    const bottom = rect.bottom - bounds.bottom + 36;
+    const first = el.matches('.library-page section:first-of-type .wide-card');
+    const dy = first ? -main.scrollTop : top < 0 ? top : Math.max(0, bottom);
+    el.focus({ preventScroll: true });
+    if (rail && row) {
+      const left = rect.left - row.left - 14;
+      const right = rect.right - row.right + 14;
+      scrollToCard(rail, 'scrollLeft', left < 0 ? left : Math.max(0, right), animate);
+    }
+    scrollToCard(main, 'scrollTop', dy, animate);
+    return;
+  }
   el.focus({ preventScroll: true });
   el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
 }
@@ -179,12 +228,12 @@ export function focusMainContent(): boolean {
   if (!main) return false;
   const activeCat = main.querySelector<HTMLElement>('.cat-item.active[data-focusable="true"]');
   if (isVisibleFocusable(activeCat, main)) {
-    focusElementInstant(activeCat);
+    focusAndReveal(activeCat);
     return true;
   }
   const first = main.querySelector<HTMLElement>('[data-focusable="true"]:not([disabled])');
   if (isVisibleFocusable(first, main)) {
-    focusElementInstant(first);
+    focusAndReveal(first);
     return true;
   }
   return false;
@@ -304,6 +353,13 @@ function pickCategoryInPanel(panel: HTMLElement, referenceCy: number): HTMLEleme
  * Fast, zone-aware 2D Geometric Spatial Navigation for Samsung Tizen TV D-Pad
  */
 export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): boolean {
+  const started = performance.now();
+  const moved = navigate(direction);
+  if (performance.now() - started > 32) logTv('slow-navigation', started);
+  return moved;
+}
+
+function navigate(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): boolean {
   const root = getActiveScopeRoot();
   const active = document.activeElement as HTMLElement | null;
 
@@ -311,19 +367,19 @@ export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): b
   if (!isVisibleFocusable(active, root)) {
     if (root === document.body) {
       if (isVisibleFocusable(lastMainFocus, root)) {
-        focusElementInstant(lastMainFocus);
+        focusAndReveal(lastMainFocus);
         return true;
       }
       if (focusMainContent()) return true;
       const activeNav = document.querySelector<HTMLElement>('.sidebar .nav-btn.active[data-focusable="true"]');
       if (isVisibleFocusable(activeNav, root)) {
-        focusElementInstant(activeNav);
+        focusAndReveal(activeNav);
         return true;
       }
     }
     const candidates = getFocusableCandidates(root);
     if (candidates.length === 0) return false;
-    focusElementInstant(candidates[0].el);
+    focusAndReveal(candidates[0].el);
     return true;
   }
 
@@ -335,34 +391,85 @@ export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): b
   if (inSidebar && direction === 'RIGHT') {
     const main = document.querySelector<HTMLElement>('.main-content');
     if (main && isVisibleFocusable(lastMainFocus, main)) {
-      focusElementInstant(lastMainFocus);
+      focusAndReveal(lastMainFocus);
       return true;
     }
     if (focusMainContent()) return true;
   }
 
-  // Moving LEFT from first column of Movies/Series poster grid -> land on Categories panel first
-  if (direction === 'LEFT' && root === document.body) {
-    const posterGrid = active.closest<HTMLElement>('.poster-grid');
-    if (posterGrid) {
-      const gridCandidates = getFocusableCandidates(posterGrid);
-      const leftInGrid = pickBestGeometric(active, cur, gridCandidates, 'LEFT');
-      if (leftInGrid) {
-        focusElementInstant(leftInGrid);
+  const horizontal = direction === 'LEFT' || direction === 'RIGHT';
+  if (horizontal) verticalOrigin = null;
+  const kb = active.closest<HTMLElement>('.tv-kb');
+  if (kb && horizontal) {
+    const sibling = direction === 'LEFT' ? active.previousElementSibling : active.nextElementSibling;
+    if (sibling instanceof HTMLElement && sibling.offsetTop === active.offsetTop) {
+      focusAndReveal(sibling);
+      return true;
+    }
+  }
+  const row = active.closest<HTMLElement>('.rail-row, .cast-rail, .poster-grid, .episode-grid, .sidebar-nav');
+  if (row && horizontal) {
+    // Restrict horizontal motion to this row, even with a short final grid
+    // row or "Listeden Kaldır" buttons directly underneath the cards.
+    const tile = active.parentElement === row ? active : active.parentElement!;
+    const sibling = direction === 'LEFT' ? tile.previousElementSibling : tile.nextElementSibling;
+    const next = sibling instanceof HTMLElement && sibling.matches('[data-focusable="true"]')
+      ? sibling
+      : sibling?.querySelector<HTMLElement>(active.matches('.btn') ? '.btn' : '[data-focusable="true"]');
+    if (next && isVisibleFocusable(next, row) && tile.offsetTop === (sibling as HTMLElement).offsetTop) {
+      focusAndReveal(next, true);
+      return true;
+    }
+    if (direction === 'RIGHT' || root !== document.body || inSidebar) return false;
+    const keyboard = row.closest('.search-tv-layout')?.querySelector<HTMLElement>('.tv-kb');
+    if (keyboard) {
+      const lastKey = keyboard.querySelector<HTMLElement>('.tv-kb-key[data-last-key]');
+      const target = lastKey || keyboard.querySelector<HTMLElement>('.tv-kb-key');
+      if (target) {
+        focusAndReveal(target);
         return true;
       }
-      const catPanel = posterGrid
-        .closest('.catalog-layout')
-        ?.querySelector<HTMLElement>('.panel-box');
-      if (catPanel) {
-        const targetCat = pickCategoryInPanel(catPanel, curCy);
-        if (targetCat) {
-          focusElementInstant(targetCat);
-          return true;
-        }
-      }
     }
+    const panel = row.closest('.catalog-layout')?.querySelector<HTMLElement>('.panel-box');
+    const left = panel ? pickCategoryInPanel(panel, curCy) :
+      document.querySelector<HTMLElement>('.sidebar .nav-btn.active');
+    if (!left) return false;
+    focusAndReveal(left);
+    return true;
+  }
 
+  const library = active.closest<HTMLElement>('.library-page');
+  const grid = active.closest<HTMLElement>('.catalog-layout .poster-grid');
+  const verticalArea = library || grid;
+  if (verticalArea && !horizontal) {
+    // Prefer the next physical row before comparing columns. A sparse
+    // Favorites row must never be skipped on the way to or from History.
+    const sign = direction === 'DOWN' ? 1 : -1;
+    const rows = getFocusableCandidates(verticalArea).filter(c => (c.cy - curCy) * sign > 8);
+    if (!rows.length && library) return false;
+    if (rows.length) {
+      const distance = rows.reduce((d, c) => Math.min(d, Math.abs(c.cy - curCy)), Infinity);
+      const nearest = rows.filter(c => Math.abs(c.cy - curCy) < distance + 8);
+      // Preserve the original column through short rows when reversing direction.
+      const x = verticalOrigin?.last === active ? verticalOrigin.x : cur.left + cur.width / 2;
+      const target = nearest.reduce((best, c) => Math.abs(c.cx - x) < Math.abs(best.cx - x) ? c : best).el;
+      verticalOrigin = { last: target, x };
+      focusAndReveal(target, true);
+      return true;
+    }
+  }
+
+  // Walk simple lists without measuring the whole catalog on every repeat.
+  if (!horizontal && active.matches('.cat-item, .channel-row, .nav-btn, .track-option')) {
+    const sibling = direction === 'DOWN' ? active.nextElementSibling : active.previousElementSibling;
+    if (sibling instanceof HTMLElement && isVisibleFocusable(sibling, root)) {
+      focusAndReveal(sibling);
+      return true;
+    }
+    if (inSidebar) return false;
+  }
+
+  if (direction === 'LEFT' && root === document.body) {
     // Moving LEFT from Live TV channel list -> land on Live TV Categories column first
     const liveLayout = active.closest<HTMLElement>('.live-layout');
     if (liveLayout && active.classList.contains('channel-row')) {
@@ -370,14 +477,30 @@ export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): b
       if (firstCol && !firstCol.contains(active)) {
         const targetCat = pickCategoryInPanel(firstCol, curCy);
         if (targetCat) {
-          focusElementInstant(targetCat);
+          focusAndReveal(targetCat);
           return true;
         }
       }
     }
   }
 
-  const candidates = getFocusableCandidates(root);
+  if (direction === 'RIGHT' && active.matches('.cat-item')) {
+    const layout = active.closest<HTMLElement>('.catalog-layout, .live-layout');
+    if (layout && isVisibleFocusable(lastGridCard, layout)) {
+      focusAndReveal(lastGridCard, true);
+      return true;
+    }
+    const first = layout?.querySelector<HTMLElement>('.channel-row.selected') ||
+      layout?.querySelector<HTMLElement>('.poster-grid .poster-card, .channel-row');
+    if (first) {
+      focusAndReveal(first, true);
+      return true;
+    }
+  }
+  const waitingForResults = kb && active.closest('.search-tv-layout')?.querySelector('[aria-busy="true"]');
+  const scope = kb && (!horizontal || waitingForResults) ? active.closest<HTMLElement>('.search-kb-col') || root : root;
+  const candidates = getFocusableCandidates(scope).filter(c =>
+    horizontal || !!c.el.closest('.sidebar') === inSidebar);
   if (candidates.length === 0) return false;
 
   let best = pickBestGeometric(active, cur, candidates, direction);
@@ -391,7 +514,7 @@ export function moveSpatialFocus(direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'): b
   }
 
   if (best) {
-    focusElementInstant(best);
+    focusAndReveal(best, true);
     return true;
   }
 
@@ -413,7 +536,12 @@ export function useGlobalSpatialNavigation(
         target.closest('.main-content') &&
         !target.closest('[data-focus-scope]')
       ) {
+        if (target.matches('.search-kb-col .tv-kb-key')) {
+          target.closest('.tv-kb')?.querySelector('[data-last-key]')?.removeAttribute('data-last-key');
+          target.setAttribute('data-last-key', '');
+        }
         lastMainFocus = target;
+        if (target.matches('.catalog-layout .poster-card')) lastGridCard = target;
       }
     };
     document.addEventListener('focusin', onFocusIn);

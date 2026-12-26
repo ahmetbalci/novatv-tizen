@@ -78,6 +78,81 @@ function formatRemaining(pos: number, dur: number): string {
   return `${leftMin} dk kaldı`;
 }
 
+const homeCache = new WeakMap<CatalogBundle, ReturnType<typeof curate>>();
+
+function curate(catalog: CatalogBundle) {
+  const movieScored = catalog.vodMovies.map((item) => ({
+    item,
+    year: quickYear(item),
+    rating: quickRating(item),
+    added: quickAdded(item),
+    uhd: isUhdItem(item),
+    hasArt: Boolean(item.backdrop || item.streamIcon),
+  }));
+
+  const seriesScored = catalog.seriesList.map((item) => ({
+    item,
+    year: quickYear(item),
+    rating: quickRating(item),
+    added: quickAdded(item),
+    uhd: isUhdItem(item),
+    hasArt: Boolean(item.backdrop || item.cover),
+  }));
+
+  const newestMovies = [...movieScored]
+    .sort((a, b) => b.year - a.year || b.added - a.added)
+    .slice(0, 18)
+    .map((x) => x.item);
+
+  const newestSeries = [...seriesScored]
+    .sort((a, b) => b.year - a.year || b.added - a.added)
+    .slice(0, 18)
+    .map((x) => x.item);
+
+  const uhdMovies = movieScored
+    .filter((x) => x.uhd)
+    .sort((a, b) => b.year - a.year || b.rating - a.rating)
+    .slice(0, 16)
+    .map((x) => x.item);
+
+  // Top 10: highest-rated recent titles with artwork
+  const topPool: Array<{ entry: SpotlightEntry; score: number }> = [];
+  for (const m of movieScored) {
+    if (!m.hasArt) continue;
+    if (m.rating >= 6.8 || m.year >= 2024) {
+      topPool.push({
+        entry: { kind: 'movie', item: m.item },
+        score: m.rating * 10 + (m.year >= 2024 ? 14 : m.year >= 2022 ? 6 : 0) + (m.item.backdrop ? 4 : 0),
+      });
+    }
+  }
+  for (const s of seriesScored) {
+    if (!s.hasArt) continue;
+    if (s.rating >= 6.8 || s.year >= 2024) {
+      topPool.push({
+        entry: { kind: 'series', item: s.item },
+        score: s.rating * 10 + (s.year >= 2024 ? 14 : s.year >= 2022 ? 6 : 0) + (s.item.backdrop ? 4 : 0),
+      });
+    }
+  }
+  topPool.sort((a, b) => b.score - a.score);
+  const top10 = topPool.slice(0, 10).map((x) => x.entry);
+
+  const initialHero: SpotlightEntry | null =
+    top10[0] ||
+    (newestMovies[0] ? { kind: 'movie', item: newestMovies[0] } : null) ||
+    (newestSeries[0] ? { kind: 'series', item: newestSeries[0] } : null);
+
+  return {
+    initialHero,
+    top10,
+    newestMovies,
+    newestSeries,
+    uhdMovies,
+    topLive: catalog.liveChannels.slice(0, 16),
+  };
+}
+
 export const HomeView: React.FC<HomeViewProps> = ({
   account,
   useDevProxy,
@@ -92,79 +167,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenSeries,
   onNavigate,
 }) => {
-  // Curate smart Netflix-style rails in a single fast pass (no heavy regex loops!)
   const curated = useMemo(() => {
-    const movieScored = catalog.vodMovies.map((item) => ({
-      item,
-      year: quickYear(item),
-      rating: quickRating(item),
-      added: quickAdded(item),
-      uhd: isUhdItem(item),
-      hasArt: Boolean(item.backdrop || item.streamIcon),
-    }));
-
-    const seriesScored = catalog.seriesList.map((item) => ({
-      item,
-      year: quickYear(item),
-      rating: quickRating(item),
-      added: quickAdded(item),
-      uhd: isUhdItem(item),
-      hasArt: Boolean(item.backdrop || item.cover),
-    }));
-
-    const newestMovies = [...movieScored]
-      .sort((a, b) => b.year - a.year || b.added - a.added)
-      .slice(0, 18)
-      .map((x) => x.item);
-
-    const newestSeries = [...seriesScored]
-      .sort((a, b) => b.year - a.year || b.added - a.added)
-      .slice(0, 18)
-      .map((x) => x.item);
-
-    const uhdMovies = movieScored
-      .filter((x) => x.uhd)
-      .sort((a, b) => b.year - a.year || b.rating - a.rating)
-      .slice(0, 16)
-      .map((x) => x.item);
-
-    // Top 10: highest-rated recent titles with artwork
-    const topPool: Array<{ entry: SpotlightEntry; score: number }> = [];
-    for (const m of movieScored) {
-      if (!m.hasArt) continue;
-      if (m.rating >= 6.8 || m.year >= 2024) {
-        topPool.push({
-          entry: { kind: 'movie', item: m.item },
-          score: m.rating * 10 + (m.year >= 2024 ? 14 : m.year >= 2022 ? 6 : 0) + (m.item.backdrop ? 4 : 0),
-        });
-      }
-    }
-    for (const s of seriesScored) {
-      if (!s.hasArt) continue;
-      if (s.rating >= 6.8 || s.year >= 2024) {
-        topPool.push({
-          entry: { kind: 'series', item: s.item },
-          score: s.rating * 10 + (s.year >= 2024 ? 14 : s.year >= 2022 ? 6 : 0) + (s.item.backdrop ? 4 : 0),
-        });
-      }
-    }
-    topPool.sort((a, b) => b.score - a.score);
-    const top10 = topPool.slice(0, 10).map((x) => x.entry);
-
-    const initialHero: SpotlightEntry | null =
-      top10[0] ||
-      (newestMovies[0] ? { kind: 'movie', item: newestMovies[0] } : null) ||
-      (newestSeries[0] ? { kind: 'series', item: newestSeries[0] } : null);
-
-    return {
-      initialHero,
-      top10,
-      newestMovies,
-      newestSeries,
-      uhdMovies,
-      topLive: catalog.liveChannels.slice(0, 16),
-    };
-  }, [catalog.vodMovies, catalog.seriesList, catalog.liveChannels]);
+    const cached = homeCache.get(catalog);
+    if (cached) return cached;
+    const rows = curate(catalog);
+    homeCache.set(catalog, rows);
+    return rows;
+  }, [catalog]);
 
   const [spotlight, setSpotlight] = useState<SpotlightEntry | null>(curated.initialHero);
   const spotlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

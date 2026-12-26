@@ -1,3 +1,4 @@
+import { logTv } from '../services/tvDiagnostics';
 import {
   cleanSubtitleText,
   formatLanguageLabel,
@@ -40,6 +41,10 @@ interface SamsungAvPlayApi {
   suspend(): void;
   restore(url?: string, resumeTime?: number, prepare?: boolean): void;
 }
+
+// Samsung exposes one native player per app. A new load must drain any
+// deferred teardown before opening a different stream on the same plane.
+let pendingRelease: (() => void) | null = null;
 
 function getAvPlay(): SamsungAvPlayApi | null {
   const w = window as unknown as { webapis?: { avplay?: SamsungAvPlayApi } };
@@ -99,7 +104,14 @@ export class TizenAvPlayEngine implements PlayerEngine {
   private durationSec = 0;
   private currentSec = 0;
   private subtitleClearTimer: ReturnType<typeof setTimeout> | null = null;
-  private triedFallback = false;
+  private attempt = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private ready = false;
+  private paused = false;
+  private pendingSeek: number | null = null;
+  private seekStarted: number | null = null;
+  private currentUrl = '';
+  private savedTracks?: { audio: number | null; subtitle: number | null };
   private destroyed = false;
   private loadSessionId = 0;
   private mkvMetaCache: MkvMetadataResult | null = null;
@@ -110,32 +122,77 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   async load(options: LoadOptions): Promise<void> {
+    if (this.destroyed) return;
+    pendingRelease?.();
     this.currentOptions = options;
-    this.triedFallback = false;
+    this.attempt = 0;
+    this.pendingSeek = null;
+    this.seekStarted = null;
+    this.savedTracks = undefined;
+    this.paused = false;
+    this.currentSec = options.startPositionSec || 0;
     await this.openUrl(options.url, options);
   }
 
   private async openUrl(url: string, options: LoadOptions): Promise<void> {
+    if (this.destroyed) return;
     const avplay = getAvPlay();
     if (!avplay) {
       this.callbacks.onError('Samsung AVPlay API bu cihazda bulunamadı.');
       return;
     }
 
+    clearTimeout(this.timer);
+    this.ready = false;
+    this.durationSec = 0;
+    this.currentUrl = url;
+    this.activeAudioIndex = this.activeSubtitleIndex = null;
+    this.audioTracks = [];
+    this.subtitleTracks = [];
     this.clearSubtitleTimer();
     this.callbacks.onSubtitleCue('');
     this.callbacks.onStateChange('loading');
     this.loadSessionId += 1;
     const sessionId = this.loadSessionId;
-    this.mkvMetaCache = null;
+    const current = () => !this.destroyed && this.loadSessionId === sessionId;
+    if (!this.savedTracks) this.mkvMetaCache = null;
     this.retriedTrackDiscovery = false;
+    const started = performance.now();
+    const failed = () => {
+      if (!current()) return;
+      // Firmware can report both onerror and prepareAsync failure for one URL.
+      this.loadSessionId++;
+      this.ready = false;
+      clearTimeout(this.timer);
+      const alternate = options.fallbackUrl && options.fallbackUrl !== options.url;
+      const retries = (alternate ? 1 : 0) + (options.isLive ? 1 : 0);
+      if (this.attempt < retries) {
+        const fallback = alternate && this.attempt === 0;
+        this.attempt++;
+        logTv('stream-retry', started);
+        this.callbacks.onStateChange('loading');
+        this.timer = setTimeout(() => {
+          if (!this.destroyed) void this.openUrl(fallback ? options.fallbackUrl! : options.url, options);
+        }, fallback ? 80 : 450);
+        return;
+      }
+      // Invalidate a timed-out native prepare before it can start in the background.
+      try {
+        if (avplay.getState() !== 'NONE') avplay.close();
+      } catch {
+        logTv('avplay-close-error');
+      }
+      this.callbacks.onStateChange('error');
+      this.callbacks.onError('Yayın açılamadı. Tekrar deneyin veya başka bir içerik seçin.');
+    };
+    this.timer = setTimeout(failed, options.isLive ? 12000 : 25000);
 
     try {
       const state = avplay.getState();
       if (state && state !== 'NONE' && state !== 'IDLE') {
         avplay.stop();
       }
-      avplay.close();
+      if (state !== 'NONE') avplay.close();
     } catch {
       // Ignore cleanup errors on cold start
     }
@@ -149,7 +206,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
       // Tune buffer for low-latency Live TV vs smooth 4K VOD
       try {
         if (options.isLive && options.lowLatencyLive !== false) {
-          avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 1.5);
+          avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 1);
           avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 2);
         } else {
           avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 3);
@@ -168,15 +225,15 @@ export class TizenAvPlayEngine implements PlayerEngine {
 
       avplay.setListener({
         onbufferingstart: () => {
-          if (!this.destroyed) this.callbacks.onStateChange('buffering');
+          if (current()) this.callbacks.onStateChange('buffering');
         },
         onbufferingprogress: (percent: unknown) => {
-          if (!this.destroyed) this.callbacks.onBufferingProgress(Number(percent) || 0);
+          if (current()) this.callbacks.onBufferingProgress(Number(percent) || 0);
         },
         onbufferingcomplete: () => {
-          if (!this.destroyed) {
+          if (current()) {
             this.callbacks.onBufferingProgress(100);
-            this.callbacks.onStateChange('playing');
+            if (this.ready) this.callbacks.onStateChange(this.paused ? 'paused' : 'playing');
             // Some Tizen firmware populates MKV track_lang only after initial buffer fills
             if (
               !this.retriedTrackDiscovery &&
@@ -189,7 +246,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
           }
         },
         oncurrentplaytime: (currentTimeMs: unknown) => {
-          if (this.destroyed) return;
+          if (!current() || !this.ready || options.isLive) return;
           const sec = Math.max(0, Number(currentTimeMs) / 1000);
           this.currentSec = sec;
           if (!this.durationSec) {
@@ -200,24 +257,19 @@ export class TizenAvPlayEngine implements PlayerEngine {
               // Live streams report 0
             }
           }
-          this.callbacks.onTimeUpdate(sec, options.isLive ? 0 : this.durationSec);
+          this.callbacks.onTimeUpdate(sec, this.durationSec);
         },
         onstreamcompleted: () => {
-          if (this.destroyed) return;
+          if (!current()) return;
           if (options.isLive) {
-            // Auto-reconnect dropped live streams
-            setTimeout(() => {
-              if (!this.destroyed && this.currentOptions) {
-                void this.openUrl(url, this.currentOptions);
-              }
-            }, 1500);
+            failed();
           } else {
             this.callbacks.onStateChange('ended');
             this.callbacks.onEnded();
           }
         },
         onsubtitlechange: (durationMs: unknown, text: unknown) => {
-          if (this.destroyed) return;
+          if (!current()) return;
           if (this.activeSubtitleIndex === null) return;
           const cleaned = cleanSubtitleText(String(text || ''));
           this.callbacks.onSubtitleCue(cleaned);
@@ -229,55 +281,82 @@ export class TizenAvPlayEngine implements PlayerEngine {
             }, dur);
           }
         },
-        onerror: (eventType: unknown) => {
-          if (this.destroyed) return;
-          if (!this.triedFallback && options.fallbackUrl) {
-            this.triedFallback = true;
-            void this.openUrl(options.fallbackUrl, options);
-            return;
-          }
-          this.callbacks.onStateChange('error');
-          this.callbacks.onError(`AVPlay yayın hatası: ${String(eventType)}`);
-        },
+        onerror: failed,
       });
 
-      avplay.prepareAsync(
-        () => {
-          if (this.destroyed) return;
-          try {
-            const rawDur = avplay.getDuration();
-            this.durationSec = options.isLive || rawDur <= 0 ? 0 : rawDur / 1000;
-          } catch {
-            this.durationSec = 0;
-          }
-
-          this.discoverTracks(options, sessionId, true);
-
-          if (!options.isLive && options.startPositionSec && options.startPositionSec > 5) {
-            try {
-              avplay.seekTo(Math.floor(options.startPositionSec * 1000));
-            } catch {
-              // Ignore seek errors before play
-            }
-          }
-
+      const resumeMs = options.isLive ? 0 : Math.floor((options.startPositionSec || 0) * 1000);
+      const playReady = () => {
+        if (!current()) return;
+        try {
           avplay.play();
-          this.callbacks.onStateChange('playing');
-        },
-        (err) => {
-          if (this.destroyed) return;
-          if (!this.triedFallback && options.fallbackUrl) {
-            this.triedFallback = true;
-            void this.openUrl(options.fallbackUrl, options);
-            return;
+          if (!current()) return;
+          clearTimeout(this.timer);
+          if (this.paused) avplay.pause();
+          this.ready = true;
+          this.callbacks.onStateChange(this.paused ? 'paused' : 'playing');
+          if (this.seekStarted !== null) {
+            logTv('seek-ready', this.seekStarted);
+            this.seekStarted = null;
+          } else {
+            logTv('stream-ready', started);
           }
-          this.callbacks.onStateChange('error');
-          this.callbacks.onError(`Yayın hazırlanamadı: ${String(err)}`);
+          if (options.isLive) {
+            // Only reset the retry budget once the channel has stayed up.
+            this.timer = setTimeout(() => { if (current()) this.attempt = 0; }, 30000);
+          }
+          if (this.pendingSeek !== null) this.seekTo(this.pendingSeek);
+        } catch {
+          failed();
         }
-      );
-    } catch (err) {
-      this.callbacks.onStateChange('error');
-      this.callbacks.onError(`AVPlay başlatma hatası: ${err instanceof Error ? err.message : String(err)}`);
+      };
+      const prepare = (retrySeek: boolean) => {
+        if (!current()) return;
+        try {
+          avplay.prepareAsync(() => {
+            if (!current()) return;
+            try {
+              const rawDur = options.isLive ? 0 : avplay.getDuration();
+              this.durationSec = options.isLive || rawDur <= 0 ? 0 : rawDur / 1000;
+            } catch {
+              this.durationSec = 0;
+            }
+            this.discoverTracks(options, sessionId, !this.savedTracks);
+            if (this.savedTracks) {
+              const { audio, subtitle } = this.savedTracks;
+              if (audio !== null && audio !== this.activeAudioIndex) this.selectAudioTrack(audio);
+              if (subtitle !== this.activeSubtitleIndex) this.selectSubtitleTrack(subtitle);
+              this.savedTracks = undefined;
+            }
+            if (!retrySeek) return playReady();
+            const resumeFailed = () => {
+              if (!current()) return;
+              logTv('seek-error');
+              playReady();
+            };
+            try {
+              avplay.seekTo(resumeMs, playReady, resumeFailed);
+            } catch {
+              resumeFailed();
+            }
+          }, failed);
+        } catch {
+          failed();
+        }
+      };
+
+      // Set the starting point in IDLE so AVPlay buffers only once. Older
+      // firmware that rejects this can retry in READY after preparation.
+      if (resumeMs) {
+        try {
+          avplay.seekTo(resumeMs, () => prepare(false), () => prepare(true));
+        } catch {
+          prepare(true);
+        }
+      } else {
+        prepare(false);
+      }
+    } catch {
+      failed();
     }
   }
 
@@ -373,7 +452,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
         this.selectSubtitleTrack(null);
       } else if (options.preferredSubtitleLang) {
         const match = this.subtitleTracks.find((t) => t.language === options.preferredSubtitleLang);
-        if (match) {
+        if (match && match.index !== this.activeSubtitleIndex) {
           this.selectSubtitleTrack(match.index);
         }
       }
@@ -492,6 +571,8 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   play(): void {
+    this.paused = false;
+    if (!this.ready) return;
     const avplay = getAvPlay();
     if (!avplay) return;
     try {
@@ -503,6 +584,8 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   pause(): void {
+    this.paused = true;
+    if (!this.ready) return;
     const avplay = getAvPlay();
     if (!avplay) return;
     try {
@@ -514,35 +597,32 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   togglePlayPause(): void {
-    const avplay = getAvPlay();
-    if (!avplay) return;
-    try {
-      const state = avplay.getState();
-      if (state === 'PLAYING') {
-        this.pause();
-      } else {
-        this.play();
-      }
-    } catch {
-      // Ignore
-    }
+    if (this.paused) this.play();
+    else this.pause();
   }
 
   seekTo(seconds: number): void {
-    const avplay = getAvPlay();
-    if (!avplay || this.currentOptions?.isLive) return;
-    const target = Math.max(0, Math.min(seconds, this.durationSec || seconds));
-    try {
-      avplay.seekTo(Math.floor(target * 1000));
-      this.currentSec = target;
-      this.callbacks.onTimeUpdate(target, this.durationSec);
-    } catch {
-      // Ignore
-    }
+    const options = this.currentOptions;
+    if (this.destroyed || !options || options.isLive || !Number.isFinite(seconds)) return;
+    this.pendingSeek = Math.max(0, seconds);
+    if (!this.ready) return;
+    // On the S90D a PLAYING seek blocks the UI thread for seconds, even
+    // with callbacks. Start a fresh IDLE stream and prepare asynchronously.
+    // Coalesce remote commands and paint feedback before stopping the decoder.
+    clearTimeout(this.timer);
+    this.callbacks.onStateChange('buffering');
+    this.timer = setTimeout(() => {
+      if (this.destroyed || !this.ready || this.pendingSeek === null) return;
+      const target = Math.min(this.pendingSeek, this.durationSec || this.pendingSeek);
+      this.pendingSeek = null;
+      this.seekStarted = performance.now();
+      this.savedTracks = { audio: this.activeAudioIndex, subtitle: this.activeSubtitleIndex };
+      void this.openUrl(this.currentUrl, { ...options, startPositionSec: target });
+    }, 80);
   }
 
   seekBy(deltaSeconds: number): void {
-    this.seekTo(this.currentSec + deltaSeconds);
+    this.seekTo((this.pendingSeek ?? this.currentSec) + deltaSeconds);
   }
 
   selectAudioTrack(index: number): void {
@@ -594,6 +674,7 @@ export class TizenAvPlayEngine implements PlayerEngine {
   setAspectRatio(mode: 'contain' | 'cover' | 'stretch'): void {
     const avplay = getAvPlay();
     if (!avplay) return;
+    if (this.currentOptions) this.currentOptions = { ...this.currentOptions, aspectRatio: mode };
     try {
       const method =
         mode === 'contain'
@@ -633,15 +714,37 @@ export class TizenAvPlayEngine implements PlayerEngine {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
+    clearTimeout(this.timer);
     this.clearSubtitleTimer();
     const avplay = getAvPlay();
     if (!avplay) return;
-    try {
-      avplay.stop();
-      avplay.close();
-    } catch {
-      // Ignore
-    }
+
+    // stop() can block for hundreds of milliseconds. Let the browser paint
+    // the restored UI first. Keep a timeout for suspended animation frames.
+    const release = () => {
+      if (pendingRelease !== release) return;
+      pendingRelease = null;
+      clearTimeout(timeout);
+      const started = performance.now();
+      try {
+        const state = avplay.getState();
+        if (state === 'NONE') return;
+        if (state !== 'IDLE') avplay.stop();
+      } catch {
+        logTv('avplay-stop-error');
+      }
+      try {
+        avplay.close();
+      } catch {
+        logTv('avplay-close-error');
+      }
+      logTv('avplay-release', started);
+    };
+    pendingRelease = release;
+    const timeout = setTimeout(release, 120);
+    if (document.hidden) release();
+    else requestAnimationFrame(() => setTimeout(release, 0));
   }
 }

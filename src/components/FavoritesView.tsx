@@ -32,7 +32,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
   onRemoveContinue,
 }) => {
   return (
-    <div className="page-container" style={{ display: 'flex', flexDirection: 'column', gap: 36 }}>
+    <div className="page-container library-page" style={{ display: 'flex', flexDirection: 'column', gap: 36 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <h1 className="page-title">
           <Heart size={30} color="#ff2a3c" fill="#ff2a3c" /> Listem, Devam Et & İzleme Geçmişi

@@ -1,3 +1,4 @@
+import { CategoryList } from './CategoryList';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
@@ -12,7 +13,7 @@ import type { Category, IptvAccount, SeriesItem, VodMovie, WatchProgress } from 
 import { getCachedPoster, resolvePosterFromDetail } from '../services/posterEnricher';
 import { mapKeyEventToAction } from '../hooks/useRemoteControl';
 import { SmartImage } from './SmartImage';
-import { TvSearchInput } from './TvKeyboard';
+import { CatalogFilterInput } from './TvKeyboard';
 
 interface MediaGridViewProps {
   account: IptvAccount;
@@ -188,14 +189,65 @@ function sortItems<T extends VodMovie | SeriesItem>(list: T[], sortBy: SortKey):
       );
       break;
     case 'name_asc':
-      pairs.sort((a, b) => a.item.name.localeCompare(b.item.name, 'tr-TR'));
+    case 'name_desc': {
+      const byName = new Intl.Collator('tr-TR').compare;
+      const direction = sortBy === 'name_asc' ? 1 : -1;
+      pairs.sort((a, b) => direction * byName(a.item.name, b.item.name));
       break;
-    case 'name_desc':
-      pairs.sort((a, b) => b.item.name.localeCompare(a.item.name, 'tr-TR'));
-      break;
+    }
   }
 
   return pairs.map((p) => p.item);
+}
+
+// Keep only the default ordering per source array across visits. Filtering
+// the sorted list preserves stable order and avoids sorting again on edits.
+const newest = new WeakMap<(SeriesItem | VodMovie)[], (SeriesItem | VodMovie)[]>();
+function sortedCatalog<T extends SeriesItem | VodMovie>(items: T[], sort: SortKey): T[] {
+  if (sort !== 'release_desc') return sortItems(items, sort);
+  const cached = newest.get(items);
+  if (cached) return cached as T[];
+  const ordered = sortItems(items, sort);
+  newest.set(items, ordered);
+  return ordered;
+}
+
+// Prepare the first visit in short slices after the home screen has painted.
+// A direct visit can fill the same cache first, in which case skip that list.
+export function prepareMediaOrder(movies: VodMovie[], series: SeriesItem[]) {
+  const lists = [movies, series];
+  let index = 0;
+  let timer: ReturnType<typeof setTimeout>;
+  function next() {
+    const items = lists[0];
+    if (!items) return;
+    if (!newest.has(items)) {
+      const until = performance.now() + 4;
+      while (index < items.length) {
+        getSortMeta(items[index++]);
+        if (index % 64 === 0 && performance.now() >= until) {
+          timer = setTimeout(next, 8);
+          return;
+        }
+      }
+      sortedCatalog<SeriesItem | VodMovie>(items, 'release_desc');
+    }
+    index = 0;
+    lists.shift();
+    if (lists.length) timer = setTimeout(next, 8);
+  }
+  timer = setTimeout(next, 250);
+  return () => clearTimeout(timer);
+}
+
+function filterCatalog<T extends SeriesItem | VodMovie>(items: T[], cat: string, quick: QuickFilter, query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q && cat === 'ALL' && quick === 'all') return items;
+  return items.filter(item => {
+    if (cat !== 'ALL' && item.categoryId !== cat) return false;
+    const meta = getSortMeta(item);
+    return (!q || meta.lowerName.includes(q)) && matchesQuickFilter(meta, quick);
+  });
 }
 
 const MoviePosterCard = React.memo<{
@@ -379,7 +431,7 @@ const SortModal: React.FC<{
   );
 };
 
-export const MediaGridView: React.FC<MediaGridViewProps> = ({
+export const MediaGridView = React.memo(({
   account,
   useDevProxy,
   mode,
@@ -389,7 +441,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   progressMap,
   onSelectMovie,
   onSelectSeries,
-}) => {
+}: MediaGridViewProps) => {
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('release_desc');
@@ -410,37 +462,14 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
     setPage(1);
   }, [selectedCat, query, sortBy, quickFilter]);
 
-  const filteredMovies = useMemo(() => {
-    if (mode !== 'movies') return [];
-    const q = query.trim().toLowerCase();
-    const base =
-      selectedCat === 'ALL' && !q && quickFilter === 'all'
-        ? movies
-        : movies.filter((m) => {
-            if (selectedCat !== 'ALL' && m.categoryId !== selectedCat) return false;
-            const meta = getSortMeta(m);
-            if (q && !meta.lowerName.includes(q)) return false;
-            if (!matchesQuickFilter(meta, quickFilter)) return false;
-            return true;
-          });
-    return sortItems(base, sortBy);
-  }, [mode, movies, selectedCat, query, quickFilter, sortBy]);
-
-  const filteredSeries = useMemo(() => {
-    if (mode !== 'series') return [];
-    const q = query.trim().toLowerCase();
-    const base =
-      selectedCat === 'ALL' && !q && quickFilter === 'all'
-        ? series
-        : series.filter((s) => {
-            if (selectedCat !== 'ALL' && s.categoryId !== selectedCat) return false;
-            const meta = getSortMeta(s);
-            if (q && !meta.lowerName.includes(q)) return false;
-            if (!matchesQuickFilter(meta, quickFilter)) return false;
-            return true;
-          });
-    return sortItems(base, sortBy);
-  }, [mode, series, selectedCat, query, quickFilter, sortBy]);
+  const sortedMovies = useMemo(() => mode === 'movies'
+    ? sortedCatalog(movies, sortBy) : [], [mode, movies, sortBy]);
+  const sortedSeries = useMemo(() => mode === 'series'
+    ? sortedCatalog(series, sortBy) : [], [mode, series, sortBy]);
+  const filteredMovies = useMemo(() =>
+    filterCatalog(sortedMovies, selectedCat, quickFilter, query), [sortedMovies, selectedCat, quickFilter, query]);
+  const filteredSeries = useMemo(() =>
+    filterCatalog(sortedSeries, selectedCat, quickFilter, query), [sortedSeries, selectedCat, quickFilter, query]);
 
   const totalCount = mode === 'movies' ? filteredMovies.length : filteredSeries.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
@@ -507,7 +536,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
         </h1>
 
         <div className="toolbar-controls">
-          <TvSearchInput
+          <CatalogFilterInput
             value={query}
             placeholder={mode === 'movies' ? 'Film adı ara...' : 'Dizi adı ara...'}
             onChange={setQuery}
@@ -578,30 +607,12 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
           style={{ maxHeight: 'calc(100vh - 190px)', position: 'sticky', top: 20 }}
         >
           <div className="panel-header">Kategoriler</div>
-          <div className="panel-scroll">
-            <button
-              type="button"
-              data-focusable="true"
-              className={`cat-item ${selectedCat === 'ALL' ? 'active' : ''}`}
-              onClick={() => setSelectedCat('ALL')}
-            >
-              <span>Tümü</span>
-              <span>{mode === 'movies' ? movies.length : series.length}</span>
-            </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                data-focusable="true"
-                className={`cat-item ${selectedCat === cat.id ? 'active' : ''}`}
-                onClick={() => setSelectedCat(cat.id)}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {cat.name}
-                </span>
-              </button>
-            ))}
-          </div>
+          <CategoryList
+            categories={categories}
+            selected={selectedCat}
+            onSelect={setSelectedCat}
+            total={mode === 'movies' ? movies.length : series.length}
+          />
         </div>
 
         <div>
@@ -677,4 +688,4 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
       )}
     </div>
   );
-};
+});

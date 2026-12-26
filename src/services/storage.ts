@@ -1,3 +1,4 @@
+import { logTv } from './tvDiagnostics';
 import type {
   FavoriteItem,
   IptvAccount,
@@ -32,7 +33,7 @@ function safeWrite(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore quota errors gracefully
+    logTv('storage-error');
   }
 }
 

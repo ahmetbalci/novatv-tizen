@@ -884,6 +884,11 @@ body.legacy-tv [data-focusable='true']:focus {
   min-width: 0;
 }
 
+.search-results-col[aria-busy='true'] {
+  pointer-events: none;
+  opacity: 0.65;
+}
+
 .tv-kb {
   display: flex;
   flex-direction: column;
@@ -1331,7 +1336,7 @@ body.legacy-tv [data-focusable='true']:focus {
   bottom: 0;
   left: 0;
   z-index: 80;
-  background: rgba(0, 0, 0, 0.88);
+  background: #050609;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1905,5 +1910,55 @@ body.legacy-tv [data-focusable='true']:focus {
   }
   .search-tv-layout > .search-kb-col {
     margin-right: 26px;
+  }
+}
+
+/* Keep the layout and decoded cards available behind the AVPlay video plane. */
+.browse-layer {
+  height: 100%;
+}
+/* Retain the composited detail surface through playback on newer TVs. */
+body:not(.legacy-tv) .browse-layer {
+  will-change: opacity;
+}
+body:not(.legacy-tv) .modal-backdrop,
+body:not(.legacy-tv) .modal-card {
+  transform: translateZ(0);
+}
+.browse-layer.playing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Leave room for the focus scale and ring before the transition starts. */
+.rail-row {
+  padding: 16px 14px 18px;
+  margin: 0 -8px;
+}
+.poster-card,
+.wide-card,
+.episode-card {
+  scroll-margin: 32px 16px;
+}
+.library-page .rail-row {
+  overflow-y: hidden;
+}
+.library-page .rail-row > div {
+  flex: 0 0 auto;
+}
+.library-page .btn {
+  scroll-margin-block: 16px;
+}
+.library-page .poster-grid {
+  row-gap: 36px;
+}
+@keyframes contentEnter {
+  from { opacity: 0.76; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .main-content > .page-container,
+  .player-osd:not(.hidden) .osd-bottom {
+    animation: contentEnter 150ms ease-out;
   }
 }
