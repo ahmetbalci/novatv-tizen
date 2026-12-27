@@ -30,6 +30,7 @@ import { TrailerButton } from './TrailerButton';
 import { SmartImage } from './SmartImage';
 
 interface DetailModalProps {
+  playerActive: boolean;
   account: IptvAccount;
   useDevProxy: boolean;
   movie?: VodMovie | null;
@@ -93,6 +94,7 @@ function formatMin(sec: number): string {
 }
 
 export const DetailModal: React.FC<DetailModalProps> = ({
+  playerActive,
   account,
   useDevProxy,
   movie,
@@ -144,7 +146,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   // For series, once episodes finish loading and primary play button renders, focus it cleanly
   useEffect(() => {
-    if (!loading && seriesDetail && modalCardRef.current) {
+    if (!loading && seriesDetail && modalCardRef.current &&
+        !document.querySelector('[data-focus-scope="trailer"]')) {
       const active = document.activeElement as HTMLElement | null;
       if (!active || !modalCardRef.current.contains(active) || active.getAttribute('title') === 'Kapat (Geri)') {
         const primary = modalCardRef.current.querySelector<HTMLElement>('.btn-primary[data-focusable="true"]');
@@ -538,13 +541,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </button>
               )}
 
-              <TrailerButton
-                key={movie ? 'film-' + movie.id : 'series-' + series?.id}
-                title={title}
-                year={year || series?.year}
-                series={!!series}
-                trailer={movieInfo?.trailer || seriesDetail?.info.trailer || series?.trailer}
-              />
+              {!playerActive && (
+                <TrailerButton
+                  key={movie ? 'film-' + movie.id : 'series-' + series?.id}
+                  title={title}
+                  year={year || series?.year}
+                  series={!!series}
+                  loading={loading}
+                  trailer={movieInfo?.trailer || seriesDetail?.info.trailer || series?.trailer}
+                />
+              )}
 
               <button
                 type="button"

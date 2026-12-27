@@ -58,52 +58,25 @@ export function trailerSearch(name: string, year: string | undefined, series: bo
 
 // Only look up a trailer after the viewer presses the button. A Turkish
 // movie title or a Turkish interface alone does not establish video language.
-export async function trailerLink(trailer: Trailer | undefined, search: string, signal?: AbortSignal): Promise<string> {
-  if (!trailer || !ID.test(trailer.id)) return search;
+export async function turkishTrailerId(trailer: Trailer | undefined, signal?: AbortSignal): Promise<string | undefined> {
+  if (!trailer || !ID.test(trailer.id)) return undefined;
   const watch = youtube + '/watch?v=' + trailer.id;
-  const localized = watch + '&hl=tr&gl=TR';
-  if (trailer.turkish) return localized;
-  if (!signal) return search;
+  if (trailer.turkish) return trailer.id;
+  if (!signal) return undefined;
   try {
     const response = await fetch(youtube + '/oembed?format=json&url=' + encodeURIComponent(watch), {
       signal, credentials: 'omit', referrerPolicy: 'no-referrer',
     });
-    if (!response.ok) return search;
+    if (!response.ok) return undefined;
     const { title } = await response.json();
-    if (typeof title !== 'string') return search;
+    if (typeof title !== 'string') return undefined;
     const label = title.replace(/İ/g, 'i').toLowerCase();
-    if (/türkçe\s+(?:dublaj|altyaz)|turkish\s+(?:dub|sub)/.test(label)) return localized;
+    if (/türkçe\s+(?:dublaj|altyaz)|turkish\s+(?:dub|sub)/.test(label)) return trailer.id;
     if (/\bfragman/.test(label) && !/ingilizce|almanca|fransızca|orijinal|english trailer|inceleme|reaksiyon/.test(label)) {
-      return localized;
+      return trailer.id;
     }
   } catch {
     // Some videos have no public metadata or cannot be queried from a TV.
   }
-  return search;
-}
-
-interface TizenViewApi {
-  ApplicationControl: new (operation: string, uri: string) => unknown;
-  application: {
-    launchAppControl(control: unknown, appId: null, success: () => void, error: () => void): void;
-  };
-}
-
-export function openYouTube(url: string, onFailure: () => void) {
-  const tizen = window.tizen as TizenViewApi | undefined;
-  try {
-    if (tizen?.application?.launchAppControl && tizen.ApplicationControl) {
-      const view = new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/view', url);
-      tizen.application.launchAppControl(view, null, () => {}, onFailure);
-      return;
-    }
-    const tab = window.open(url, '_blank');
-    if (tab) {
-      tab.opener = null;
-      return;
-    }
-  } catch {
-    // If no handler exists, let the viewer scan the QR code instead.
-  }
-  onFailure();
+  return undefined;
 }

@@ -1,5 +1,6 @@
 // Keep only timings and fixed event names in memory. Never record URLs, titles or account data.
-type TvEvent = 'search-ready' | 'catalog-refresh' | 'refresh-failed' | 'detail-error' |
+type TvEvent = 'trailer-open' | 'trailer-playing' | 'trailer-error' | 'trailer-close' |
+  'search-ready' | 'catalog-refresh' | 'refresh-failed' | 'detail-error' |
   'catalog-start' | 'catalog-ready' | 'catalog-error' | 'player-open' |
   'player-error' | 'player-close' | 'player-return' | 'focus-fallback' | 'slow-navigation' |
   'stream-retry' | 'stream-ready' | 'seek-ready' | 'avplay-release' | 'seek-error' | 'avplay-stop-error' | 'avplay-close-error' | 'runtime-error' | 'promise-error' | 'storage-error';

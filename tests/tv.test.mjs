@@ -1,4 +1,6 @@
 // Run with node --test tests/tv.test.mjs after npm ci. No TV or credentials required.
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -142,7 +144,7 @@ test('background sort yields and agrees with a stable sort including partial blo
   }
 });
 
-const { readTrailer, trailerSearch, trailerLink } = await vite.ssrLoadModule('/src/services/trailer.ts');
+const { readTrailer, trailerSearch, turkishTrailerId } = await vite.ssrLoadModule('/src/services/trailer.ts');
 
 test('only YouTube IDs survive playlist parsing, Turkish metadata takes precedence', () => {
   const id = 'AbCdef_0-12';
@@ -169,19 +171,63 @@ test('YouTube search uses Turkish film or series, cleans tags and avoids duplica
   assert.equal(series.searchParams.get('search_query'), 'Örnek 2023 dizi Türkçe resmi fragman');
 });
 
-test('unavailable or foreign trailers fall back to Turkish search', async t => {
-  const search = trailerSearch('Örnek', '2024', false);
+test('only verified Turkish trailers start without a second selection', async t => {
   const video = readTrailer({ youtube_trailer: 'AbCdef_0-12' });
   const signal = new AbortController().signal;
-  const watch = 'https://www.youtube.com/watch?v=AbCdef_0-12&hl=tr&gl=TR';
+  const watch = video.id;
   const mock = t.mock.method(globalThis, 'fetch', async () => { throw Error('offline'); });
-  assert.equal(await trailerLink(undefined, search, signal), search);
-  assert.equal(await trailerLink({ ...video, turkish: true }, search), watch);
+  assert.equal(await turkishTrailerId(undefined, signal), undefined);
+  assert.equal(await turkishTrailerId({ ...video, turkish: true }), watch);
   assert.equal(mock.mock.callCount(), 0);
-  assert.equal(await trailerLink(video, search, signal), search);
-  for (const [title, expected] of [['Official Trailer', search], ['İngilizce Fragman', search],
-    ['Orijinal Fragman', search], ['Türkçe Altyazılı Fragman', watch], ['Resmi Fragman', watch]]) {
+  assert.equal(await turkishTrailerId(video, signal), undefined);
+  for (const [title, expected] of [['Official Trailer', undefined], ['İngilizce Fragman', undefined],
+    ['Orijinal Fragman', undefined], ['Türkçe Altyazılı Fragman', watch], ['Resmi Fragman', watch]]) {
     mock.mock.mockImplementation(async () => ({ ok: true, json: async () => ({ title }) }));
-    assert.equal(await trailerLink(video, search, signal), expected);
+    assert.equal(await turkishTrailerId(video, signal), expected);
   }
+});
+
+test('hosted trailer player accepts one parent port and reports playback without external navigation', () => {
+  const html = readFileSync(new URL('../public/trailer-player-v1.html', import.meta.url), 'utf8');
+  const handlers = {}, commands = [], states = [];
+  const window = { parent: {}, addEventListener: (name, cb) => { handlers[name] = cb; } };
+  const port = { postMessage: state => states.push(state), close: () => commands.push('close') };
+  let script, options;
+  const origin = 'https://example.test';
+  runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
+    window, location: { origin },
+    document: { createElement: () => ({}), head: { appendChild: node => { script = node; } } },
+    YT: { Player: function (_element, opts) {
+      options = opts;
+      this.getPlayerState = () => 1;
+      this.pauseVideo = () => commands.push('pause');
+      this.playVideo = () => commands.push('play');
+      this.destroy = () => commands.push('destroy');
+    } },
+  });
+  const connect = (source, id) => handlers.message({
+    source, ports: [port], data: { type: 'novatv-trailer', id },
+  });
+  const id = 'AbCdef_0-12';
+  connect({}, id);
+  connect(window.parent, 'https://example.test');
+  assert.equal(script, undefined);
+  connect(window.parent, id);
+  connect(window.parent, '12345678901');
+  assert.equal(script.src, 'https://www.youtube.com/iframe_api');
+  window.onYouTubeIframeAPIReady();
+  assert.equal(options.videoId, id);
+  assert.equal(options.playerVars.origin, origin);
+  assert.equal(options.playerVars.cc_lang_pref, 'tr');
+  const events = options.events;
+  port.onmessage({ data: 'play' });
+  events.onReady();
+  events.onAutoplayBlocked();
+  port.onmessage({ data: 'play' });
+  port.onmessage({ data: 'toggle' });
+  for (const data of [3, 1, 2, 0]) events.onStateChange({ data });
+  events.onError({ data: 101 });
+  handlers.pagehide();
+  assert.deepEqual(states, ['ready', 'paused', 'buffering', 'playing', 'paused', 'ended', 'error']);
+  assert.deepEqual(commands, ['play', 'pause', 'close', 'destroy']);
 });

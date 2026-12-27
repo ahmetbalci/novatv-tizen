@@ -2013,25 +2013,51 @@ body:not(.legacy-tv) .modal-card {
 .trailer-button:focus svg {
   color: inherit;
 }
-.trailer-fallback {
+.trailer-dialog {
+  position: fixed;
+  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 160;
+  display: flex;
+  flex-direction: column;
+  background: #000;
 }
-.trailer-fallback .modal-card {
-  max-width: 700px;
+.trailer-frame, .trailer-message {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  border: 0;
+}
+.trailer-message {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 24px;
-  padding: 36px;
+  justify-content: center;
+  padding: 24px;
   text-align: center;
 }
-.trailer-fallback h2, .trailer-fallback p {
-  margin: 0;
+.trailer-message h2 { margin: 0 0 18px; font-size: 32px; }
+.trailer-message p { margin: 12px 0 22px; color: #d6dae6; font-size: 23px; }
+.trailer-message svg { max-height: 34vh; }
+.trailer-controls {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  background: #10121b;
+  padding: 22px 4vw 28px;
 }
-.trailer-fallback p {
-  color: #d6dae6;
-  font-size: 22px;
+.trailer-controls strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 26px;
 }
+.trailer-controls button { margin-left: 24px; font-size: 21px; }
 .search-results-col .poster-grid {
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
 }

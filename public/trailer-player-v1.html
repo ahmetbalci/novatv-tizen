@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>NovaTV • Fragman</title>
+  <style>
+    html, body, #video { margin: 0; width: 100%; height: 100%; background: black; border: 0; }
+    iframe { display: block; }
+  </style>
+</head>
+<body>
+  <div id="video"></div>
+  <script>
+    // The installed TV app has a file origin. Host only the official player
+    // on NovaTV's HTTPS site so YouTube receives a real referring origin.
+    (function () {
+      'use strict';
+      var port, player, ready = false;
+      function notify(state) {
+        port.postMessage(state);
+      }
+      function error() { notify('error'); }
+      function command(event) {
+        if (!ready) return;
+        try {
+          switch (event.data) {
+            case 'play': player.playVideo(); break;
+            case 'pause': player.pauseVideo(); break;
+            case 'toggle':
+              if (player.getPlayerState() === 1) player.pauseVideo();
+              else player.playVideo();
+              break;
+          }
+        } catch (e) { error(); }
+      }
+      window.addEventListener('message', function (event) {
+        if (port || event.source !== window.parent || window.parent === window ||
+            !event.ports[0] || !event.data || event.data.type !== 'novatv-trailer') return;
+        var id = event.data.id;
+        if (typeof id !== 'string' || !/^[\w-]{11}$/.test(id)) return;
+        port = event.ports[0];
+        port.onmessage = command;
+        window.onYouTubeIframeAPIReady = function () {
+          try {
+            player = new YT.Player('video', {
+              width: '100%', height: '100%', videoId: id,
+              playerVars: {
+                origin: location.origin, autoplay: 1, playsinline: 1, controls: 1,
+                hl: 'tr', cc_lang_pref: 'tr', cc_load_policy: 1, fs: 0, rel: 0
+              },
+              events: {
+                onReady: function () {
+                  ready = true;
+                  notify('ready');
+                },
+                onStateChange: function (event) {
+                  if (event.data === 0) notify('ended');
+                  if (event.data === 1) notify('playing');
+                  if (event.data === 2 || event.data === 5) notify('paused');
+                  if (event.data === 3) notify('buffering');
+                },
+                onAutoplayBlocked: function () { notify('paused'); },
+                onError: error
+              }
+            });
+          } catch (e) { error(); }
+        };
+        var script = document.createElement('script');
+        script.src = 'https://www.youtube.com/iframe_api';
+        script.onerror = error;
+        document.head.appendChild(script);
+      });
+      window.addEventListener('pagehide', function () {
+        if (port) port.close();
+        if (player && player.destroy) player.destroy();
+      });
+    }());
+  </script>
+</body>
+</html>

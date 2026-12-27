@@ -569,6 +569,9 @@ export function useGlobalSpatialNavigation(
     if (disabled) return;
 
     const handler = (e: KeyboardEvent) => {
+      // Synthetic keys sent directly to window can reach this handler before
+      // the trailer's capturing listener. Let the dialog handle them alone.
+      if (e.target === window && document.querySelector('[data-focus-scope="trailer"]')) return;
       const tag = (document.activeElement?.tagName || '').toUpperCase();
 
       // Samsung Tizen native IME Done (65376) & Cancel (65385): exit input cleanly
@@ -585,6 +588,7 @@ export function useGlobalSpatialNavigation(
 
       if (action === 'BACK') {
         e.preventDefault();
+        if (e.repeat) return;
         if (tag === 'INPUT' || tag === 'TEXTAREA') {
           if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();

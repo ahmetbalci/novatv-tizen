@@ -918,6 +918,7 @@ export const App: React.FC = () => {
         {/* Detail Modal */}
         {(detailMovie || detailSeries) && activeAccount && (
           <DetailModal
+            playerActive={!!activePlayerItem}
             account={activeAccount}
             useDevProxy={playerSettings.useDevProxy}
             movie={detailMovie}
