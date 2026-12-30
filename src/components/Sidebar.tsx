@@ -54,7 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ active, accountName, onSelect 
               onClick={() => onSelect(item.id)}
               title={item.label}
             >
-              <Icon size={22} />
+              <Icon size={28} />
               <span className="nav-label">{item.label}</span>
             </button>
           );
